@@ -1,14 +1,18 @@
 # PlayNTake
 
-VST3-эффект для macOS на Apple Silicon. Для Core Audio Tap нужна macOS 14.2 или новее.
+**English** · [Русский](README.ru.md)
 
-В Live включите системную папку VST3 и выполните Rescan. Поместите эффект на дорожку. Track пишет вход эффекта, Mac пишет системный звук за исключением процесса хоста. Звук дорожки проходит без изменений. Для Mac разрешите PlayNTake Capture запись системного аудио в настройках конфиденциальности macOS. При необходимости перезапустите Live.
+Sample a track, your browser, or another Mac app. Select a passage in the waveform and drag it into Ableton Live as **WAV** audio or **MIDI** notes.
 
-Нажмите Record, затем Stop. Перетащите Drag WAV to Live на аудиодорожку. Окно можно закрыть во время записи. При удалении эффекта запись завершается. Файлы WAV 24 бит остаются в ~/Music/PlayNTake. Перед переносом проекта используйте Collect All and Save. Запись завершается автоматически примерно через 600 млн кадров (около 3 ч 28 мин при 48 кГц).
+**VST3** · macOS 14.2+ · Apple Silicon · 24-bit stereo WAV
 
-## Сборка
+[Installation](#installation) · [First sample](#first-sample) · [Editor](#editor) · [Analysis](#analysis) · [Troubleshooting](#troubleshooting)
 
-При отсутствии каталога JUCE выполните первую команду. Для полной пересборки используйте пустой каталог build.
+![PlayNTake showing a waveform selection, detected notes, and an A minor chord](Editor.png)
+
+## Installation
+
+Install the Xcode Command Line Tools, then run these commands from the project root. Skip the first command if you already have JUCE 8.0.6 in `JUCE/`.
 
 ```sh
 git clone --depth 1 --branch 8.0.6 https://github.com/juce-framework/JUCE.git JUCE
@@ -16,59 +20,74 @@ make -j5
 make test
 ```
 
-Результат сборки находится в build/PlayNTake.vst3. Тест проверяет запись Track на синтетическом сигнале.
-
-## Последние секунды
-
-По умолчанию History — 0 с. В этом режиме захват начинается только по Record и завершается по Stop. Для фонового захвата выберите 5, 10, 15 или 30 с. Захват продолжается при закрытом окне до Disable или выгрузки экземпляра. Выбор источника или длительности очищает историю.
-
-Проведите мышью по волне, затем перенесите выделение в Live вторым движением. Пока выделение зафиксировано, в фоне продолжается захват. Resume показывает свежий звук. Drag buffer to Live переносит весь доступный буфер. WAV сохраняется при начале перетаскивания, даже если его отменить. История хранится в памяти и не входит в проект.
-
-Команда make test проверяет все четыре длины, порядок сэмплов после переполнения и экспорт выделения.
-
-## Системный звук
-
-Установите оба компонента после сборки. Путь к приложению важен для запуска из плагина.
+Quit Live and install both components. The plug-in looks for **PlayNTake Capture** at the exact path below.
 
 ```sh
+mkdir -p "$HOME/Applications" "$HOME/Library/Audio/Plug-Ins/VST3"
 ditto "build/PlayNTake Capture.app" "$HOME/Applications/PlayNTake Capture.app"
 ditto build/PlayNTake.vst3 "$HOME/Library/Audio/Plug-Ins/VST3/PlayNTake.vst3"
 ```
 
-При запуске захвата в режиме Mac плагин запускает PlayNTake Capture. Приложение исключает процесс хоста и передаёт стереозвук через разделяемую память. При переключении на Track или Disable системный захват завершается. После обновления перезапустите Live. Для проверки запустите make probe и затем ./build/probe. Тест воспроизводит Glass и измеряет пик в буфере.
+In Live, open **Settings → Plug-Ins**, enable **Use VST3 Plug-In System Folders**, and click **Rescan**.
 
-### Разрешения и конфиденциальность
+## First sample
 
-В проверенной версии Ableton Live отсутствует ключ `NSAudioCaptureUsageDescription`. Поэтому macOS отклоняла запрос плагина и вместо звука поступала тишина. Теперь разрешение запрашивает PlayNTake Capture. Изменять Live или отключать защиту macOS не нужно.
+1. Add PlayNTake to an audio track and choose an **Input**.
+   - **Waveform icon** — capture the track at this point in the effects chain.
+   - **Monitor icon** — capture one app or all Mac audio except Live. Start playback in the app first so it appears in the list.
+2. Click **Record**, then **Stop**. The first time you capture Mac audio, allow **PlayNTake Capture** to record system audio.
+3. Drag across the waveform to select a passage. Drag the selection from its center onto an audio track, or use **Drag WAV**. Use **Drag MIDI** to drop the detected notes onto a MIDI track.
 
-В режиме Mac в буфер могут попасть звонки и уведомления даже при закрытом окне плагина. PlayNTake не записывает экран, не обращается к микрофону и не отправляет звук в сеть. Чтобы остановить захват, нажмите **Disable**. Отозвать разрешение можно в разделе macOS «Конфиденциальность и безопасность» → «Запись экрана и системного аудио».
+**History** defaults to **0 s** for manual recording. Choose **5, 10, 15, or 30 s** to keep a rolling buffer and grab something you just heard. Zooming or selecting freezes the view while capture continues. Click **Resume** to return to the latest audio.
 
-В текущей сборке PlayNTake Capture проверяет владельца разделяемой памяти, но не подлинность приложения, запрашивающего захват.
+> Closing the plug-in window leaves capture running. Click **Stop** to end a manual recording or the power button under **Capture** to stop buffering. Changing the source or history length clears the buffer.
 
-## Ноты, аккорды и тональность
+## Editor
 
-После Stop анализируется сохранённая запись. В режиме History анализируется текущий буфер или выделенный фрагмент. Наведите мышь на цветную шкалу под NOTES / CHORD / KEY, чтобы посмотреть ноты и аккорд в конкретный момент. Без наведения показан последний участок с распознанными нотами. KEY относится ко всему анализируемому фрагменту.
+| Action | Control |
+| --- | --- |
+| Adjust a selection | Drag either edge |
+| Start a new selection inside the current one | Hold `Shift` and drag |
+| Zoom around the pointer | Scroll up or down |
+| Pan across the waveform | Hold `Shift` and scroll, or scroll horizontally |
+| Start or stop playback | Right-click the waveform or press `Space` with the editor focused |
+| Reset selection and zoom | Double-click the waveform |
 
-Анализ выполняется локально в фоновом потоке. Программа ищет до четырёх заметных нот, сравнивает их с шаблонами трезвучий и септаккордов и оценивает мажорную или минорную тональность по профилям Крумхансл и Кесслер. За основу взята A4 = 440 Гц. Знак ? означает неоднозначный результат, -- означает нехватку данных. Тональность рассчитывается для фрагментов от 1,5 с. На длинных записях анализируются до 320 равномерно распределённых окон. Плотные миксы, питч-бенды и быстрые переходы могут давать ошибки.
+**Auto Trim** removes quiet edges. **Reverse** plays the audio backward. Preview and WAV export apply 3 ms fades at both ends to reduce clicks. The original recording stays intact.
 
-## Выбор приложения и экспорт
+Recordings and exports live in `~/Music/PlayNTake/`. Starting a drag creates a file even if you cancel. Before moving a project, use **Collect All and Save** in Live.
 
-Запустите воспроизведение в нужном приложении, нажмите Mac и выберите источник из списка Core Audio. Пункт Mac / all except host захватывает системный звук без процесса Live. Отдельные вкладки браузера не выбираются. Если процесс перезапустился, выберите приложение снова. Для источников без идентификатора приложения после загрузки проекта нужен повторный выбор. При недоступном источнике плагин не переходит на системный микс.
+## Analysis
 
-Auto Trim и Reverse применяются при Drag WAV. Оригинал ручной записи остаётся в ~/Music/PlayNTake. Auto Trim оставляет 5 мс вокруг сигнала выше −54 дБ, затем Reverse при включении разворачивает оба канала. Экспорт длинных файлов может занять время.
+Hover over the colored timeline to see up to four **Notes** and the **Chord** at that moment. **Key** and **BPM** describe the selection or the full take. Key detection needs at least 1.5 seconds of audio, tempo detection at least 3 seconds.
 
-BPM оценивается по атакам в первых 60 секундах исходного фрагмента от 3 секунд, без изменения скорости WAV. Возможна ошибка вдвое. Drag MIDI переносит в Live распознанные ноты исходника без обработки WAV. MIDI использует оценённый темп или 120 BPM при отсутствии оценки. Точки смены нот приблизительны. Для точности выделите короткий отрывок и дождитесь анализа. В режиме Live перетаскивается последний завершённый анализ.
+`?` marks an uncertain estimate. `--` means there is too little evidence. Dense mixes can lead to incorrect notes or tempo estimates. **Drag MIDI** uses the latest completed analysis of the original audio, before WAV edits. If no tempo is detected, the MIDI file uses 120 BPM.
 
-make test проверяет WAV, MIDI и распознавание темпа. make apptest и ./build/apptest тестируют установленный помощник с тихими звуковыми сигналами. make classic и ./build/classic создают снимок текущего интерфейса. make preview и ./build/preview создают отдельный вариант оформления для обсуждения.
+## Troubleshooting
 
-## Редактор Pulse v3
+| Problem | What to try |
+| --- | --- |
+| Mac audio is silent | In macOS, open **System Settings → Privacy & Security → Screen & System Audio Recording** and allow PlayNTake Capture |
+| An app is missing | Start playback in the app and select it again. Individual browser tabs are unavailable |
+| The sample plays at a different speed in Live | Turn off **Warp** on the clip. BPM detection leaves WAV playback speed unchanged |
+| Play disappears after selecting audio | This is expected. Right-click the waveform to listen if Live intercepts the space bar |
 
-После Stop в редакторе доступна вся ручная запись. В History выделение или зум фиксируют видимый снимок. Фоновая запись продолжается, а Resume возвращает к свежему буферу.
+<details>
+<summary><strong>System audio and privacy</strong></summary>
 
-- Протяните мышью по волне, затем перенесите выделение в Live за середину или за Drag WAV. Повторите для следующего фрагмента.
-- Тяните за границы для уточнения. Shift и перетаскивание создают новое выделение внутри старого. Двойной щелчок возвращает весь фрагмент и масштаб.
-- Колесо меняет масштаб вокруг курсора. Для перемещения используйте горизонтальную прокрутку или Shift и колесо.
-- При выделении Play скрывается. Пробел или правый клик по волне запускает и останавливает прослушивание. Во время воспроизведения доступна кнопка Stop. Двойной щелчок сбрасывает выделение и возвращает Play. Хост может перехватывать пробел. Прослушивание подмешивается в выход дорожки после записи, для него нужен активный аудиодвижок Live.
-- При прослушивании и экспорте WAV действуют Auto Trim, Reverse и плавные края по 3 мс. Для коротких фрагментов переходы сокращаются. Исходная запись остаётся на диске без изменений. Анализ и MIDI относятся к выделению до обработки.
+The version of Live we tested lacks the `NSAudioCaptureUsageDescription` key, so PlayNTake Capture requests permission separately. It passes audio to the plug-in through shared memory. Analysis runs locally. PlayNTake does not record your screen or send audio over the network.
 
-Команды make editor и ./build/editor создают Editor.png с тестовым выделением. Основная сборка использует Pulse v3.
+System-wide capture can include calls and notifications. If a selected app becomes unavailable, capture does not switch to the system mix. The helper checks who owns the shared memory but does not authenticate the requesting application.
+
+</details>
+
+<details>
+<summary><strong>Developer tests and previews</strong></summary>
+
+| Command | Result |
+| --- | --- |
+| `make test` | Tests recording, buffering, editing, export, and analysis |
+| `make apptest && ./build/apptest` | Tests the installed PlayNTake Capture helper with two quiet tones |
+| `make editor && ./build/editor` | Renders the editor screenshot to `Editor.png` |
+
+</details>
