@@ -1,0 +1,659 @@
+#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+#include "Bridge.h"
+#include "Sources.h"
+#include <thread>
+#import <CoreAudio/CATapDescription.h>
+#import <CoreAudio/CoreAudio.h>
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+using namespace juce;
+
+#include "History.h"
+
+struct Recorder {
+    History history;
+    bool armed=false;
+    TimeSliceThread disk{"PlayNTake WAV"};
+    std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer;
+    SpinLock gate;
+    std::atomic<int64_t> frames{0};
+    std::atomic<float> peak{0};
+    std::atomic<bool> dropped{false};
+
+    File file;
+    double rate=0;
+    bool systemMode=false;
+    Recorder(){ disk.startThread(); }
+    ~Recorder(){ disarm(); }
+
+    void push(const float* l,const float* r,int n){
+        history.append(l,r,n);
+        if(writer && frames<600000000){
+            const float* data[]={l,r};
+            if(writer->write(data,n)) frames+=n;
+            else dropped=true;
+        }
+        float p=0;
+        for(int i=0;i<n;++i) p=std::max({p,std::abs(l[i]),std::abs(r[i])});
+        holdPeak(p);
+    }
+    void holdPeak(float value){
+        auto old=peak.load(std::memory_order_relaxed);
+        while(value>old && !peak.compare_exchange_weak(old,value,std::memory_order_relaxed)){}
+
+    }
+    void track(juce::AudioBuffer<float>& b){
+        SpinLock::ScopedTryLockType lock(gate);
+        if(lock.isLocked() && armed && !systemMode && b.getNumChannels() && b.getNumSamples())
+            push(b.getReadPointer(0),b.getReadPointer(b.getNumChannels()>1?1:0),b.getNumSamples());
+    }
+    Bridge* pipe=nullptr;
+    String key;
+    std::thread pump;
+    std::atomic<bool> done{false};
+    String target,sourceName;
+    bool launch(){
+        key="/pnt-"+Uuid().toString().substring(0,20);
+        int fd=shm_open(key.toRawUTF8(),O_CREAT|O_EXCL|O_RDWR,0600);
+        if(fd<0){key.clear();return false;}
+        if(ftruncate(fd,sizeof(Bridge))){close(fd);return false;}
+        pipe=Bridge::map(fd);
+        if(!pipe) return false;
+        new(pipe) Bridge;
+        auto* config=[NSWorkspaceOpenConfiguration configuration];
+        config.activates=NO;
+        config.createsNewApplicationInstance=YES;
+        auto* args=[NSMutableArray arrayWithObjects:[NSString stringWithUTF8String:key.toRawUTF8()],[@(getpid()) stringValue],nil];
+        if(target.isNotEmpty()) [args addObject:[NSString stringWithUTF8String:target.toRawUTF8()]];
+        config.arguments=args;
+        NSURL* url=[NSURL fileURLWithPath:[@"~/Applications/PlayNTake Capture.app" stringByExpandingTildeInPath]];
+        if(![[NSFileManager defaultManager] fileExistsAtPath:url.path]) return false;
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:config completionHandler:nil];
+        return true;
+    }
+    bool connect(int seconds){
+        if(!pipe || pipe->state!=1 || armed || pipe->rate<=0) return false;
+        rate=pipe->rate;
+        history.reset(rate,seconds);
+        {SpinLock::ScopedLockType lock(gate);armed=true;}
+        done=false;
+        pump=std::thread([this]{
+            while(!done){
+                unsigned pos=pipe->read.load(),available=pipe->written.load()-pos;
+                if(!available){std::this_thread::sleep_for(std::chrono::milliseconds(4));continue;}
+                unsigned i=pos%Bridge::size;
+                unsigned n=std::min({available,Bridge::size-i,4096u});
+                {SpinLock::ScopedLockType lock(gate);push(pipe->left+i,pipe->right+i,n);}
+                pipe->read.store(pos+n);
+                if(pipe->overflow.exchange(false)) dropped=true;
+            }
+        });
+        return true;
+    }
+    bool arm(bool mac,double sr,int seconds){
+        disarm();
+        SpinLock::ScopedLockType lock(gate);
+        systemMode=mac; rate=sr; peak=0; dropped=false; frames=0; file=File();
+        if(mac) return launch();
+        if(rate<=0) return false;
+        history.reset(rate,seconds);
+        armed=true; return true;
+    }
+    static File newFile(){
+        #ifdef TEST_TAKE
+        auto dir=File::getCurrentWorkingDirectory().getChildFile("build");
+        #else
+        auto dir=File::getSpecialLocation(File::userMusicDirectory).getChildFile("PlayNTake");
+        #endif
+        if(dir.createDirectory().failed()) return {};;
+        return dir.getChildFile(Time::getCurrentTime().formatted("Take %Y-%m-%d %H-%M-%S ")+Uuid().toString().substring(0,8)+".wav");
+    }
+    std::unique_ptr<AudioFormatWriter> createWav(File path){
+        auto out=path.createOutputStream();
+        if(!out) return {};
+        auto* wav=WavAudioFormat().createWriterFor(out.get(),rate,2,24,{},0);
+        if(wav) out.release();
+        return std::unique_ptr<AudioFormatWriter>(wav);
+    }
+    File exportClip(const juce::AudioBuffer<float>& audio,int first,int last){
+        if(first<0 || last<=first || last>audio.getNumSamples()) return {};
+        auto path=newFile();
+        auto wav=createWav(path);
+        if(wav && wav->writeFromAudioSampleBuffer(audio,first,last-first) && wav->flush()) return path;
+        wav.reset(); path.deleteFile(); return {};
+    }
+    bool start(){
+        if(!armed || writer) return false;
+        auto path=newFile();
+        auto wav=createWav(path);
+        if(!wav) return false;
+        auto next=std::make_unique<AudioFormatWriter::ThreadedWriter>(wav.release(),disk,262144);
+        SpinLock::ScopedLockType lock(gate);
+        frames=0; dropped=false; file=path;
+        writer=std::move(next);
+        return true;
+    }
+    void disarm(){
+        done=true;
+        if(pump.joinable()) pump.join();
+        if(pipe){pipe->quit=true;munmap(pipe,sizeof(Bridge));pipe=nullptr;}
+        if(key.isNotEmpty()){shm_unlink(key.toRawUTF8());key.clear();}
+        { SpinLock::ScopedLockType lock(gate); armed=false; }
+        stop();
+    }
+    void stop(){
+        std::unique_ptr<AudioFormatWriter::ThreadedWriter> old;
+        { SpinLock::ScopedLockType lock(gate); old=std::move(writer); }
+        old.reset();
+        if(!frames && file.existsAsFile()){ file.deleteFile(); file=File(); }
+    }
+};
+
+#include "Edits.h"
+#include "Audition.h"
+struct Plugin : AudioProcessor {
+    Audition preview;
+    Recorder rec;
+    std::atomic<bool> mac{false};
+    std::atomic<int> seconds{0};
+    std::atomic<double> hostRate{0};
+    bool opened=false;
+    String error;
+    Plugin(): AudioProcessor(BusesProperties().withInput("In",AudioChannelSet::stereo(),true).withOutput("Out",AudioChannelSet::stereo(),true)){}
+    bool isBusesLayoutSupported(const BusesLayout& b)const override{
+        auto s=b.getMainInputChannelSet();
+        return s==b.getMainOutputChannelSet() && (s==AudioChannelSet::mono()||s==AudioChannelSet::stereo());
+    }
+    void prepareToPlay(double sr,int) override{hostRate=sr;}
+    void releaseResources() override{preview.stop();}
+    void processBlock(juce::AudioBuffer<float>& b,MidiBuffer&) override{
+        rec.track(b);
+        // Level only: no history or Mac capture in manual standby.
+        if(!mac && seconds==0 && b.getNumSamples() && b.getNumChannels())
+            rec.holdPeak(b.getMagnitude(0,b.getNumSamples()));
+        if(!isNonRealtime())preview.mix(b,hostRate);
+    }
+    const String getName()const override{return "PlayNTake";}
+    bool acceptsMidi()const override{return false;}
+    bool producesMidi()const override{return false;}
+    double getTailLengthSeconds()const override{return 0;}
+    int getNumPrograms()override{return 1;}
+    int getCurrentProgram()override{return 0;}
+    void setCurrentProgram(int)override{}
+    const String getProgramName(int)override{return {};}
+    void changeProgramName(int,const String&)override{}
+    void getStateInformation(MemoryBlock& b)override{MemoryOutputStream out(b,false);out.writeBool(mac);out.writeByte((char)seconds.load());out.writeString(rec.target.startsWith("pid-")?"unavailable-reselect":rec.target);out.writeString(rec.sourceName);}
+    void setStateInformation(const void* b,int n)override{if(n>0) mac=*(const char*)b!=0;
+        int v=n>1?((const char*)b)[1]:0;
+        seconds=(v==5||v==10||v==15||v==30)?v:0;
+        if(n>2){MemoryInputStream in((const char*)b+2,n-2,false);rec.target=in.readString();rec.sourceName=in.readString();}
+        else{rec.target.clear();rec.sourceName.clear();}
+    }
+    bool hasEditor()const override{return true;}
+    AudioProcessorEditor* createEditor()override;
+};
+
+#ifndef CLASSIC_SKIN
+#include "Skin.h"
+#else
+#include "Classic.h"
+#endif
+#include "Harmony.h"
+#include "MidiExport.h"
+struct Panel : AudioProcessorEditor, Timer {
+    Plugin& p;
+    Recorder& r;
+    Skin skin;
+    TextButton cut{"Auto Trim"},reverse{"Reverse"};
+    Rectangle<int> midiDrop{675,272,111,42};
+    void chooseSource(){
+        auto list=audioSources(getpid());
+        PopupMenu options;
+        options.addItem(1,"Mac / all except host",true,r.target.isEmpty() && p.mac);
+        options.addSectionHeader("Audio applications");
+        int id=2;
+        for(auto& item:list)
+            options.addItem(id++,String::fromUTF8(item.label.c_str()),true,p.mac && r.target==String::fromUTF8(item.id.c_str()));
+        options.showMenuAsync(PopupMenu::Options().withTargetComponent(&mac),
+            [safe=Component::SafePointer<Panel>(this),list](int choice){
+                if(!safe || choice<1 || safe->r.writer || safe->pending)return;
+                auto& rec=safe->r;
+                rec.target=choice==1?String():String::fromUTF8(list.at(choice-2).id.c_str());
+                rec.sourceName=choice==1?String():String::fromUTF8(list.at(choice-2).label.c_str());
+                safe->p.mac=true;safe->reset(safe->p.seconds>0);
+            });
+    }
+
+    harmony::Result music;
+    std::future<harmony::Result> scan;
+    uint64_t revision=1,requested=0;
+    int tick=0,hover=-1;
+    #ifndef CLASSIC_SKIN
+    static constexpr int timelineY=434;
+    #else
+    static constexpr int timelineY=393;
+    #endif
+    Rectangle<int> timeline{246,timelineY,540,29};
+    void updateMusic(){
+        if(scan.valid()){
+            if(scan.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+            auto next=scan.get();
+            if(requested==revision) music=std::move(next);
+        }
+        if(selecting || pending || hi<=lo || (!manual && !r.armed)) return;
+        if(requested==revision && (manual || frozen || ++tick<10)) return;
+        requested=revision; tick=0;
+        juce::AudioBuffer<float> segment;
+        if(!manual){
+            segment.setSize(2,hi-lo);
+            for(int c=0;c<2;++c)segment.copyFrom(c,0,view,c,lo,hi-lo);
+        }
+        scan=std::async(std::launch::async,[audio=std::move(segment),first=lo,last=hi,sr=r.rate,file=manual?r.file:File()]{
+            return harmony::Analyzer().run(audio,sr,file,first,last);
+        });
+    }
+    void mouseMove(const MouseEvent& e)override{
+        hover=timeline.contains(e.getPosition())?e.x-timeline.getX():-1;
+        repaint();
+    }
+    void mouseExit(const MouseEvent&)override{hover=-1;repaint();}
+    void drawMusic(Graphics& g){
+        auto& frames=music.frames;
+        int n=int(frames.size()),idx=n-1;
+        if(hover>=0 && n) idx=hover*n/540;
+        else while(idx>0 && frames[idx].notes.isEmpty()) --idx;
+        auto slot=[&](int x,int w,String title,String value){
+            skin.label(g,title,skin.pink,x,timelineY-51,w,16,12,Justification::centredLeft);
+            skin.label(g,value.isEmpty()?"--":value,skin.ice,x,timelineY-33,w,32,24,Justification::centredLeft);
+        };
+        slot(246,184,"NOTES",n?frames[idx].notes:String());
+        slot(438,101,"CHORD",n?frames[idx].chord:String());
+        slot(550,143,"KEY",music.key);
+        slot(700,86,"BPM",music.bpm?String(music.bpm):String());
+        g.setColour(skin.ink);g.fillRoundedRectangle(timeline.toFloat(),4);
+        if(!n){
+            skin.label(g,scan.valid()?"ANALYZING...":"PITCH ANALYSIS",Colour(0xffb49ec3),246,timelineY,540,29,13);
+            return;
+        }
+        for(int i=0;i<n;++i){
+            int x=246+i*540/n,w=(i+1)*540/n-i*540/n;
+            int h=jlimit(2,16,int(16*std::sqrt(frames[i].peak)));
+            g.setColour(frames[i].root<0?Colour(0xff9178a9):skin.cyan.interpolatedWith(Colour(0xffaf93d6),frames[i].root/11.f).withAlpha(.85f));
+            g.fillRect(x,timelineY+14-h/2,std::max(1,w-1),h);
+        }
+        int x=246+(2*idx+1)*270/n;
+        g.setColour(Colours::white);g.fillRect(x,timelineY,2,29);
+        if(hover>=0){
+            int left=jlimit(246,714,x-36);
+            g.setColour(skin.ink);g.fillRoundedRectangle(left,timelineY+2,72,25,4);
+            skin.label(g,String(music.duration*(idx+.5)/n,2)+" s",skin.ice,left,timelineY+2,72,25,14);
+        }
+    }
+
+    float level=0;
+    void animate(float amplitude,float dt){
+        const auto target=amplitude<.001f?0.f:std::sqrt(jlimit(0.f,1.f,amplitude));
+        #ifndef CLASSIC_SKIN
+        skin.beat=std::min(1.f,skin.beat+dt*2.15f);
+        if(target>.13f && target>level*1.16f && skin.beat>.36f)skin.beat=0;
+        skin.kick=skin.beat<1?std::exp(-4.3f*skin.beat)*std::min(1.f,target*1.6f):0;
+        float scale=1.f+.113f*skin.kick;
+        record.setTransform(AffineTransform::scale(scale,scale,110,171));
+        #endif
+        level=std::max(target,level*std::exp(-dt*5.f));
+        const auto brightness=std::min(1.f,level*1.65f);
+        skin.energy+=(brightness-skin.energy)*(1-std::exp(-dt*(brightness>skin.energy?18.f:3.f)));
+        if(skin.energy<.001f && target==0){skin.energy=level=0;return;}
+        skin.phase=std::fmod(skin.phase+dt*(.31f+.22f*level),1.f);
+    }
+    struct Lights : Timer {
+        Panel& panel;
+        double last=Time::getMillisecondCounterHiRes();
+        explicit Lights(Panel& owner):panel(owner){}
+        void timerCallback()override{
+            auto now=Time::getMillisecondCounterHiRes();
+            float dt=float(std::min(.1,(now-last)*.001));last=now;
+            auto was=panel.skin.energy;
+            panel.animate(panel.r.peak.exchange(0),dt);
+            if(panel.p.preview.active)panel.repaint(panel.wave);
+            if(was>0 || panel.skin.energy>0) panel.repaint(0,70,220,432);
+        }
+    } lights{*this};
+    bool pending=false;
+    ~Panel() override{p.preview.stop();lights.stopTimer();if(pending) r.disarm();setLookAndFeel(nullptr);}
+    TextButton track{"Track"},mac{"Mac"},record,live{"Resume"},power;
+    ComboBox length;
+    TooltipWindow hints{this,400};
+    Rectangle<int> wave{246,101,540,132}, drop{460,272,205,42};
+    juce::AudioBuffer<float> view;
+    bool frozen=false,selecting=false,dragging=false,manual=false;
+    int anchor=0,lo=0,hi=0;
+    int64_t shown=-1;
+    float peaks[540]{};
+
+    Panel(Plugin& owner):AudioProcessorEditor(owner),p(owner),r(p.rec){
+        setSize(812,502);
+        setWantsKeyboardFocus(true);
+        addAndMakeVisible(listen);
+        listen.setBounds(586,239,88,29);
+        listen.setTooltip("Play selection / Space");
+        listen.onClick=[this]{toggleListen();};
+        listen.setWantsKeyboardFocus(false);
+        setLookAndFeel(&skin);
+        record.setName("core");
+        mac.setName("macInput");track.setName("trackInput");power.setName("power");
+        mac.setTooltip("Select system audio or a single application");
+        track.setTooltip("Track  /  Audio at this insert");
+        power.setColour(TextButton::buttonColourId,Colour(0xff694075));
+        live.setColour(TextButton::buttonColourId,Colour(0xff694075));
+        length.setColour(ComboBox::backgroundColourId,skin.ink);
+        length.setColour(ComboBox::arrowColourId,skin.cyan);
+        length.setColour(ComboBox::outlineColourId,Colour(0xff4b4658));
+        for(auto* b:{&track,&mac,&record,&live,&power}) addAndMakeVisible(b);
+        track.setBounds(246,47,90,35); mac.setBounds(339,47,90,35);
+        length.setBounds(475,47,106,35); power.setBounds(654,47,132,35);
+        live.setBounds(682,237,104,30); record.setBounds(66,127,88,88);
+        addAndMakeVisible(length);
+        cut.setBounds(246,272,104,42);reverse.setBounds(355,272,97,42);
+        for(auto* b:{&cut,&reverse}){
+            addAndMakeVisible(b);b->setClickingTogglesState(true);
+            b->setColour(TextButton::buttonColourId,Colour(0xff393145));
+            b->setColour(TextButton::buttonOnColourId,skin.cyan);
+        }
+        cut.setTooltip("Trim quiet edges on WAV export");
+        reverse.setTooltip("Reverse the exported WAV");
+        for(int n:{0,5,10,15,30}) length.addItem(String(n)+" s",n+1);
+        length.setSelectedId(p.seconds+1,dontSendNotification);
+        length.onChange=[this]{p.seconds=length.getSelectedId()-1; reset(p.seconds>0);};
+        track.onClick=[this]{p.mac=false;reset(p.seconds>0);};
+        mac.onClick=[this]{chooseSource();};
+        power.onClick=[this]{if(p.seconds>0) reset(!r.armed && !r.pipe);};
+        live.onClick=[this]{p.preview.stop();selected=false;left=span=0;++revision;music={};frozen=manual=false; shown=-1; timerCallback();};
+        record.onClick=[this]{
+            p.preview.stop();selected=false;left=span=0;shown=-1;
+            ++revision;music={};
+            p.error.clear();
+            if(pending){pending=false;reset(false);return;}
+            if(r.writer){
+                if(p.seconds==0) r.disarm(); else r.stop();
+                manual=r.frames>0;
+                if(manual)fullView();
+                if(!manual) p.error="No audio received";
+            } else if(p.seconds==0){
+                pending=true;
+                reset(true);
+                return;
+            } else if(r.start()) frozen=manual=false;
+            else p.error="Check Music folder permissions";
+            timerCallback();
+        };
+        manual=!r.writer && r.frames>0;
+        if(manual)fullView();
+        if(!p.opened && !p.mac && p.seconds>0) reset(true);
+        p.opened=true;
+        r.peak=0; lights.startTimerHz(30);
+        startTimerHz(12); timerCallback();
+    }
+    void reset(bool enable){
+        p.preview.stop();selected=false;span=left=0;
+        ++revision;music={};
+        frozen=manual=selecting=false; shown=-1; lo=hi=0;
+        view.setSize(0,0); p.error.clear();
+        if(!enable) r.disarm();
+        else if(!r.arm(p.mac,p.hostRate,std::max(5,p.seconds.load()))){
+            r.disarm();
+            pending=false;
+            p.error=p.mac?"Check system audio permission, then retry":"Start the audio engine, then retry";
+        }
+        timerCallback();
+    }
+    void timerCallback()override{
+        if(r.pipe && !r.armed) r.connect(std::max(5,p.seconds.load()));
+        if(pending && r.pipe && r.pipe->state<0){
+            pending=false;
+            p.error=r.pipe->state==-3?"Source unavailable. Start playback and select the app again.":"Check PlayNTake Capture permission and retry";
+            r.disarm();
+        }
+        if(pending && r.armed){
+            pending=false;
+            if(!r.start()){r.disarm();p.error="Check Music folder permissions";}
+        }
+        bool running=bool(r.writer);
+        if(!running && r.armed && !r.systemMode && p.hostRate>0 && r.rate!=p.hostRate){
+            reset(true); return;
+        }
+        if(!manual && !frozen && r.armed && shown!=r.history.end){
+            shown=r.history.end;
+            if(r.history.copy(view)){
+                left=lo=0;hi=span=view.getNumSamples();redrawWave();
+            } else hi=span=0;
+        }
+        updatePeaks();
+        updateListenButton();
+        if(p.preview.failed.exchange(false))p.error="Could not read preview audio";
+        for(auto* b:{&track,&mac,&power}) b->setEnabled(!running && !pending);
+        length.setEnabled(!running && !pending);
+        power.setEnabled(p.seconds>0 && !running);
+        record.setEnabled(r.armed || p.seconds==0);
+        live.setVisible(p.seconds>0 && (frozen || manual));
+        power.setButtonText(p.seconds==0?"Manual":(r.armed || r.pipe)?"Disable":"Enable");
+        power.setTooltip(p.seconds==0?"Manual mode  /  Select a history length to enable buffering":
+                        (r.armed || r.pipe)?"Disable background capture":"Enable background capture");
+        auto active=skin.cyan,off=Colour(0xff392a49);
+        track.setColour(TextButton::buttonColourId,p.mac?off:active);
+        mac.setColour(TextButton::buttonColourId,p.mac?active:off);
+        record.setButtonText(pending?"Cancel":running?"Stop":"Record");
+        record.setColour(TextButton::buttonColourId,Colour(running?0xffde2556:0xff892e72));
+        updateMusic();
+        if(running && r.frames>=600000000){record.onClick();return;}
+        repaint();
+    }
+    void paint(Graphics& g)override{
+        auto mint=skin.cyan,dark=skin.ink;
+        skin.chassis(g,level);
+        drawMusic(g);
+        auto caption=[&](String text,int x){
+            skin.label(g,text,Colour(0xffd0c8df),x,24,180,19,12,Justification::centredLeft);
+        };
+        caption(p.mac && r.sourceName.isNotEmpty()?r.sourceName:"INPUT",246); caption("HISTORY",475); caption("CAPTURE",654);
+        g.setColour(r.armed?mint:skin.pink);g.fillEllipse(771,29,9,9);
+        g.setColour(Colour(0xff393644));g.fillRoundedRectangle(238,92,556,150,8);
+        g.setColour(Colour(0xff12111a));g.fillRoundedRectangle(239,93,554,148,7);
+        g.setColour(Colour(0xff242231));
+        for(int i=0;i<=540;i+=27) g.drawVerticalLine(wave.getX()+i,101,233);
+        for(int i=0;i<=132;i+=22) g.drawHorizontalLine(101+i,246,786);
+        int n=total();
+        if(n){
+            int a=jlimit(0,540,column(lo)),b=jlimit(0,540,column(hi));
+            if(selected){
+                g.setColour(mint.withAlpha(.16f));g.fillRect(wave.getX()+a,wave.getY(),b-a,wave.getHeight());
+                g.setColour(skin.pink);
+                for(int x:{a,b}) g.fillRect(wave.getX()+x-1,wave.getY(),2,wave.getHeight());
+            }
+            for(int i=0;i<540;++i){
+                g.setColour(i>=a && i<b?mint:Colour(0xff796889));
+                float h=jlimit(1.f,64.f,peaks[i]*64);
+                g.drawVerticalLine(wave.getX()+i,167-h,167);
+                g.setOpacity(.63f);g.drawVerticalLine(wave.getX()+i,167,167+h);
+            }
+        }
+        int playhead=p.preview.cursor;
+        if(playhead>=left && playhead<left+span){
+            g.setColour(Colours::white);g.fillRect(wave.getX()+column(playhead),101,2,132);
+        }
+        g.setFont(skin.face(14));g.setColour(mint);
+        String status=selected?"SLICE":manual?"TAKE":!r.armed?"OFF":frozen?"SELECTION":"LIVE";
+        if((manual||r.armed) && r.rate>0)status+="   "+String((hi-lo)/r.rate,3)+" s";
+        if(span && span<n)status+="    "+String(double(n)/span,1)+"x";
+        if(r.writer) status+="      REC   "+String(r.frames.load()/r.rate,1)+" s";
+        g.drawText(status,246,239,330,28,Justification::centredLeft);
+        bool ready=manual || (p.seconds>0 && hi>lo);
+        g.setColour(ready?skin.pink:Colour(0xff363340));g.fillRoundedRectangle(drop.toFloat(),6);
+        g.setColour(ready?dark:Colours::lightgrey);
+        g.setFont(skin.face(17));
+        g.drawText(ready?"Drag WAV":r.writer?"Recording...":"WAV",drop,Justification::centred);
+        bool hasMidi=std::any_of(music.frames.begin(),music.frames.end(),[](auto& f){return !f.midi.empty();});
+        g.setColour(hasMidi?mint:Colour(0xff363340));g.fillRoundedRectangle(midiDrop.toFloat(),6);
+        g.setColour(hasMidi?dark:Colours::lightgrey);
+        g.drawText(hasMidi?"Drag MIDI":"MIDI",midiDrop,Justification::centred);
+        g.setColour(Colour(0xffbab4c8));g.setFont(skin.face(14));
+        String msg=!r.armed?"Press Enable to start buffering":frozen?"Drag the highlighted audio to Live. Resume returns to the latest audio.":"Drag across the waveform to select audio";
+        if(p.seconds==0) msg=r.writer?"Recording  /  Press Stop to export":"History off  /  Press Record to start";
+        if(editable()) msg=selected?"Space or right-click to listen   /   Drag to Live   /   Double-click to reset":"Drag to select   /   Scroll to zoom   /   Space to listen";
+        if(r.pipe){
+            if(r.pipe->state==-3)msg="Source unavailable. Start playback and select the app again.";
+            else if(r.pipe->state<0) msg="Capture failed. Check PlayNTake Capture permission and retry Mac.";
+            else if(!r.armed) msg="Starting PlayNTake Capture... Allow system audio access in macOS.";
+            else if(!n || *std::max_element(peaks,peaks+540)==0)
+                msg="No signal. Play audio outside Live and allow PlayNTake Capture in Settings.";
+        }
+        if(r.dropped) msg="Warning  /  missing audio blocks";
+        if(p.error.isNotEmpty()) msg=p.error;
+        g.drawText(msg,246,316,540,32,Justification::centredLeft);
+    }
+    int left=0,span=0;
+    bool selected=false;
+    TextButton listen{"Play"};
+    int total()const{return manual?int(r.frames.load()):view.getNumSamples();}
+    int sampleAt(int x)const{
+        return left+int(int64_t(jlimit(0,540,x-wave.getX()))*span/540);
+    }
+    int column(int sample)const{
+        return int(540LL*(sample-left)/std::max(span,1));
+    }
+    struct Peaks{std::array<float,540> values{};bool ok=true;};
+    std::future<Peaks> waveTask;
+    int waveRevision=0,waveJob=-1;
+    void updatePeaks(){
+        if(waveTask.valid()){
+            if(waveTask.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+            auto next=waveTask.get();
+            if(manual && waveJob==waveRevision){
+                if(!next.ok)p.error="Could not read the recorded WAV";
+                std::copy(next.values.begin(),next.values.end(),peaks);
+            }
+        }
+        if(!manual || waveJob==waveRevision || span<=0)return;
+        waveJob=waveRevision;
+        waveTask=std::async(std::launch::async,[path=r.file,begin=left,count=span]{
+            Peaks result;
+            edits::Buffer blank,block(2,8192);
+            edits::Clip clip{blank,0,0,{}};
+            if(!clip.open(path)){result.ok=false;return result;}
+            for(int i=0;i<540;i++){
+                int a=begin+int(int64_t(i)*count/540);
+                int b=std::max(a+1,begin+int(int64_t(i+1)*count/540));
+                // Bound the overview cost for hour-long recordings.
+                int step=std::max(8192,(b-a)/4);
+                for(int pos=a;pos<b;pos+=step){
+                    int len=std::min(8192,b-pos);
+                    if(!clip.read(block,pos,len)){result.ok=false;return result;}
+                    result.values[i]=std::max(result.values[i],block.getMagnitude(0,len));
+                }
+            }
+            return result;
+        });
+    }
+    void redrawWave(){
+        ++waveRevision;
+        if(manual){updatePeaks();return;}
+        if(!span)return;
+        for(int i=0;i<540;++i){
+            int a=left+int(int64_t(i)*span/540),b=left+int(int64_t(i+1)*span/540);
+            peaks[i]=view.getMagnitude(a,std::max(1,b-a));
+        }
+    }
+    void fullView(){
+        p.preview.stop();
+        ++revision;music={};selected=selecting=false;
+        left=lo=0;hi=span=total();
+        updateListenButton();
+        redrawWave();
+    }
+    bool editable()const{return !pending && !r.writer && (manual || p.seconds>0) && total()>0;}
+    void updateListenButton(){
+        listen.setButtonText(p.preview.active?"Stop":"Play");
+        listen.setVisible(editable() && !selecting && (!selected || p.preview.active));
+    }
+    void toggleListen(){
+        if(p.preview.active){p.preview.stop();updateListenButton();return;}
+        if(!editable() || selecting || hi<=lo)return;
+        if(!manual)frozen=true;
+        p.error.clear();
+        p.preview.play(view,manual?r.file:File(),lo,hi,r.rate,cut.getToggleState(),reverse.getToggleState());
+        updateListenButton();
+    }
+    bool keyPressed(const KeyPress& key)override{
+        if(key.getKeyCode()==KeyPress::spaceKey && editable()){toggleListen();return true;}
+        return false;
+    }
+    void zoom(int x,float amount,float pan){
+        if(!editable() || span<=0)return;
+        if(!manual)frozen=true;
+        int focus=sampleAt(x),n=total();
+        int width=jlimit(std::min(n,128),n,int(std::round(span*std::exp2(-jlimit(-1.5f,1.5f,amount)))));
+        left=jlimit(0,n-width,focus-int(int64_t(jlimit(0,540,x-wave.getX()))*width/540)-int(width*pan));
+        span=width;redrawWave();repaint();
+    }
+    void mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& d)override{
+        if(!wave.contains(e.getPosition()))return;
+        if(e.mods.isShiftDown())zoom(e.x,0,d.deltaX+d.deltaY);
+        else zoom(e.x,d.deltaY*3,d.deltaX);
+    }
+    void mouseDoubleClick(const MouseEvent& e)override{
+        if(!editable() || !wave.contains(e.getPosition()))return;
+        fullView();repaint();
+    }
+    void mouseDown(const MouseEvent& e)override{
+        dragging=selecting=false;
+        if(!editable() || !wave.contains(e.getPosition()))return;
+        grabKeyboardFocus();
+        if(e.mods.isPopupMenu()){toggleListen();return;}
+        if(e.getNumberOfClicks()>1)return;
+        if(!manual)frozen=true;
+        p.error.clear();
+        anchor=sampleAt(e.x);
+        int x=e.x-wave.getX();
+        if(selected && !e.mods.isShiftDown() && std::abs(x-column(lo))<=5)anchor=hi;
+        else if(selected && !e.mods.isShiftDown() && std::abs(x-column(hi))<=5)anchor=lo;
+        else if(selected && anchor>=lo && anchor<hi && !e.mods.isShiftDown())return;
+        p.preview.stop();
+        ++revision;music={};selecting=true;updateListenButton();
+        repaint();
+    }
+    void mouseUp(const MouseEvent&)override{selecting=false;updateListenButton();repaint();}
+    void mouseDrag(const MouseEvent& e)override{
+        if(e.mods.isPopupMenu() || dragging || e.getDistanceFromDragStart()<4) return;
+        if(selecting){
+            int end=sampleAt(e.x);
+            if(end==anchor)return;
+            selected=true;lo=std::min(anchor,end);hi=std::max(anchor,end);
+            repaint();return;
+        }
+        auto start=e.getMouseDownPosition();
+        if(midiDrop.contains(start)){
+            dragging=true;
+            auto path=writeNotes(music);
+            if(!path.existsAsFile()) p.error="No detected notes to export";
+            else if(!DragAndDropContainer::performExternalDragDropOfFiles({path.getFullPathName()},false,this))
+                p.error="Could not drag MIDI";
+            else p.error.clear();
+            return;
+        }
+        if(!drop.contains(start) && !(selected && wave.contains(start))) return;
+        if(hi<=lo || (!manual && p.seconds==0))return;
+        p.error.clear();
+        dragging=true;
+        File file;
+        edits::Clip clip{view,lo,hi,{}};
+        if(!manual || clip.open(r.file)){
+            clip.first=lo;clip.last=hi;
+            file=clip.render(r,cut.getToggleState(),reverse.getToggleState());
+        }
+        if(!file.existsAsFile() || !DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()},false,this))
+            p.error="Could not drag WAV. Check the Music folder.";
+    }
+};
+AudioProcessorEditor* Plugin::createEditor(){return new Panel(*this);}
+AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new Plugin();}
