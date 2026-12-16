@@ -114,11 +114,11 @@ struct Clip {
         }
         return true;
     }
-    File render(Recorder& rec,bool cut,bool reverse){
+    File render(Recorder& rec,bool cut,bool reverse,bool favorite=false){
         if(first<0 || last<=first || (!reader && last>input.getNumSamples()))return {};
         double rate=reader?reader->sampleRate:rec.rate;
         if(cut && !trim(rate))return {};
-        auto file=Recorder::newFile();
+        auto file=Recorder::newFile(favorite);
         auto writer=rec.createWav(file,rate);
         if(!writer)return {};
         Buffer b(2,16384);

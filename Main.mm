@@ -68,6 +68,9 @@ struct Recorder {
         if(target.isNotEmpty()) [args addObject:[NSString stringWithUTF8String:target.toRawUTF8()]];
         config.arguments=args;
         NSURL* url=[NSURL fileURLWithPath:[@"~/Applications/PlayNTake Capture.app" stringByExpandingTildeInPath]];
+        #ifdef PNT_APP
+        url=[NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/PlayNTake Capture.app"];
+        #endif
         if(![[NSFileManager defaultManager] fileExistsAtPath:url.path]) return false;
         [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:config completionHandler:nil];
         return true;
@@ -100,16 +103,25 @@ struct Recorder {
         history.reset(rate,seconds);
         armed=true; return true;
     }
-    static File newFile(){
+    static File folder(){
         #ifdef TEST_TAKE
         auto dir=File::getCurrentWorkingDirectory().getChildFile("build");
         #else
+        auto settings=[[NSUserDefaults alloc] initWithSuiteName:@"audio.playntake.storage"];
+        NSString* path=[settings stringForKey:@"folder"];
+        if(path.isAbsolutePath)return File(String::fromUTF8(path.UTF8String));
         auto dir=File::getSpecialLocation(File::userMusicDirectory).getChildFile("PlayNTake");
         #endif
-        if(dir.createDirectory().failed()) return {};;
+        return dir;
+    }
+    static File newFile(bool favorite=false){
+        auto dir=folder();
+        if(favorite)dir=dir.getChildFile("Favorites");
+        if(dir.createDirectory().failed())return {};
         return dir.getChildFile(Time::getCurrentTime().formatted("Take %Y-%m-%d %H-%M-%S ")+Uuid().toString().substring(0,8)+".wav");
     }
     std::unique_ptr<AudioFormatWriter> createWav(File path,double hz=0){
+        if(path==File())return {};
         auto out=path.createOutputStream();
         if(!out) return {};
         auto* wav=WavAudioFormat().createWriterFor(out.get(),hz>0?hz:rate,2,24,{},0);
@@ -211,7 +223,40 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     Skin skin;
     TextButton loop{"Loop"},slices{"Smart Slice"};
     bool overFile=false;
-    File outgoingWav;
+    #include "EditorTools.h"
+    File outgoingWav,lastSaved;
+    std::future<File> favoriteJob;
+    File finderTarget()const{
+        if(manual && currentFile().existsAsFile())return currentFile();
+        if(lastSaved.existsAsFile())return lastSaved;
+        return Recorder::folder();
+    }
+    void saveFavorite(){
+        if(!editable() || selecting || hi<=lo || favoriteJob.valid())return;
+        auto range=sourceRange(lo,hi);
+        auto path=manual?currentFile():File();
+        edits::Buffer copy;
+        if(!manual){
+            copy.setSize(view.getNumChannels(),range.getLength());
+            for(int c=0;c<copy.getNumChannels();++c)copy.copyFrom(c,0,view,c,range.getStart(),range.getLength());
+            range={0,range.getLength()};
+        }
+        p.error.clear();
+        favoriteJob=std::async(std::launch::async,[audio=std::move(copy),path,range,rate=currentRate(),
+            trim=cut.getToggleState(),flip=reverse.getToggleState()](){
+            Recorder encoder;encoder.rate=rate;
+            edits::Clip clip{audio,0,0,{}};
+            if(path!=File() && (!clip.open(path) || range.getEnd()>clip.last))return File();
+            clip.first=range.getStart();clip.last=range.getEnd();
+            return clip.render(encoder,trim,flip,true);
+        });
+    }
+    void pollFavorite(){
+        if(!favoriteJob.valid() || favoriteJob.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        auto file=favoriteJob.get();
+        if(file.existsAsFile()){lastSaved=file;savedUntil=Time::getMillisecondCounter()+1800;}
+        else p.error="Could not save favorite. Check the folder or Auto Trim.";
+    }
     // Selection and viewport are in display order. Convert half-open ranges
     // only where we read the original (always forward) file or buffer.
     Range<int> sourceRange(int a,int b)const{
@@ -251,6 +296,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
            !reader->numChannels || reader->numChannels>2 || reader->sampleRate<=0){
             p.error="Cannot open this file. Use mono or stereo WAV, AIFF or MP3.";return;
         }
+        undoStack.clear();
         p.error.clear();
         reverse.setToggleState(false,dontSendNotification);
         p.imported=path;p.importRate=reader->sampleRate;p.importFrames=int(reader->lengthInSamples);
@@ -282,6 +328,12 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         int id=2;
         for(auto& item:list)
             options.addItem(id++,String::fromUTF8(item.label.c_str()),true,p.mac && r.target==String::fromUTF8(item.id.c_str()));
+        auto outputs=stereoOutputs();
+        if(!outputs.empty())options.addSectionHeader("Stereo outputs / except host");
+        for(auto& item:outputs){
+            options.addItem(id++,String::fromUTF8(item.label.c_str()),true,p.mac && r.target==String::fromUTF8(item.id.c_str()));
+            list.push_back(item);
+        }
         options.showMenuAsync(PopupMenu::Options().withTargetComponent(&mac),
             [safe=Component::SafePointer<Panel>(this),list](int choice){
                 if(!safe || choice<1 || safe->r.writer || safe->pending)return;
@@ -407,6 +459,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     Panel(Plugin& owner):AudioProcessorEditor(owner),p(owner),r(p.rec){
         setSize(812,502);
         setWantsKeyboardFocus(true);
+        setupTools();
         loop.setBounds(296,457,66,30);slices.setBounds(368,457,111,30);
         loop.setTooltip("Repeat playback of this selection");
         slices.setTooltip("Select between attacks / Shift-drag for manual selection");
@@ -446,11 +499,20 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         }
         cut.setTooltip("Trim quiet edges on WAV export");
         reverse.setTooltip("Flip the whole waveform and keep the same audio selected");
-        reverse.onClick=[this]{flipTimeline();};
+        reverse.onClick=[this]{remember(true,false);flipTimeline();};
+        cut.onClick=[this]{remember(false,true);};
         for(int n:{0,5,10,15,30}) length.addItem(String(n)+" s",n+1);
         length.setSelectedId(p.seconds+1,dontSendNotification);
         length.onChange=[this]{setHistory(length.getSelectedId()-1);};
+        #ifdef PNT_APP
+        track.setName("pin");
+        track.setButtonText("Pin");
+        track.setTooltip("Keep this window above other windows");
+        track.setClickingTogglesState(true);
+        track.onClick=[this]{getTopLevelComponent()->setAlwaysOnTop(track.getToggleState());};
+        #else
         track.onClick=[this]{p.mac=false;reset(p.seconds>0);};
+        #endif
         mac.onClick=[this]{chooseSource();};
         power.onClick=[this]{
             if(r.writer || pending)return;
@@ -473,7 +535,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
                 reset(true);
                 return;
             } else if(r.start()) frozen=manual=false;
-            else p.error="Check Music folder permissions";
+            else p.error="Check save folder permissions";
             timerCallback();
         };
         manual=p.imported!=File() || (!r.writer && r.frames>0);
@@ -491,6 +553,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         reset(seconds>0);
     }
     void clearTools(){
+        undoStack.clear();
         reverse.setToggleState(false,dontSendNotification);
         p.imported=File();marks.clear();
         slices.setToggleState(false,dontSendNotification);
@@ -511,15 +574,18 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         timerCallback();
     }
     void timerCallback()override{
+        pollFavorite();
+        favorite.setEnabled(editable() && !selecting && !favoriteJob.valid());
+        favorite.setButtonText(favoriteJob.valid()?"Saving":savedUntil && int32(savedUntil-Time::getMillisecondCounter())>0?"Saved":"Favorite");
         if(r.pipe && !r.armed) r.connect(std::max(5,p.seconds.load()));
         if(!r.writer && r.pipe && r.pipe->state<0){
             pending=false;
-            p.error=r.pipe->state==-3?"Source unavailable. Start playback and select the app again.":"Check PlayNTake Capture permission and retry";
+            p.error=r.pipe->state==-3?"Source unavailable. Check the app or device and select it again.":"Check PlayNTake Capture permission and retry";
             r.disarm();
         }
         if(pending && r.armed){
             pending=false;
-            if(!r.start()){r.disarm();p.error="Check Music folder permissions";}
+            if(!r.start()){r.disarm();p.error="Check save folder permissions";}
         }
         bool running=bool(r.writer);
         if(!running && r.armed && !r.systemMode && p.hostRate>0 && r.rate!=p.hostRate){
@@ -536,6 +602,9 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         updateListenButton();
         if(p.preview.failed.exchange(false))p.error="Could not read preview audio";
         for(auto* b:{&track,&mac,&power}) b->setEnabled(!running && !pending);
+        #ifdef PNT_APP
+        track.setEnabled(true);
+        #endif
         length.setEnabled(!running && !pending);
         record.setEnabled(r.armed || p.seconds==0);
         live.setVisible(p.seconds>0 && (frozen || manual));
@@ -607,11 +676,11 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         skin.exportKey(g,midiDrop,mint,"Drag MIDI",hasMidi,midiDrop.contains(getMouseXYRelative()));
         String msg=!r.armed?"Press Enable to start buffering":frozen?"Drag the highlighted audio to Live. Resume returns to the latest audio.":"Drag across the waveform to select audio";
         if(p.seconds==0) msg=r.writer?"Recording  /  Press Stop to export":"History off  /  Press Record to start";
-        if(editable()) msg=selected?"Space to listen      /      Drag to Live      /      Double-click to reset":"Drag to select   /   Pinch or scroll to zoom   /   Space to listen";
-        auto hint=slices.getToggleState()?(marks.empty()?"No attacks found / Try zooming in":"Click a slice or Shift-drag"):p.imported.getFileName();
-        g.setColour(Colour(0xffaaaab8));g.setFont(skin.mono(12));g.drawText(hint,486,457,300,30,Justification::centredRight);
+        if(editable()) msg=selected?"F to zoom    /    Esc to deselect    /    Space to listen":"Drag to select   /   Pinch or scroll to zoom   /   Space to listen";
+        auto hint=slices.getToggleState()?(marks.empty()?String("No attacks"):String(marks.size())+" attacks"):p.imported.getFileName();
+        g.setColour(Colour(0xffaaaab8));g.setFont(skin.mono(12));g.drawText(hint,486,457,96,30,Justification::centredRight);
         if(r.pipe && !manual){
-            if(r.pipe->state==-3)msg="Source unavailable. Start playback and select the app again.";
+            if(r.pipe->state==-3)msg="Source unavailable. Check the app or device and select it again.";
             else if(r.pipe->state<0) msg="Capture failed. Check PlayNTake Capture permission and retry Mac.";
             else if(!r.armed) msg="Starting PlayNTake Capture... Allow system audio access in macOS.";
             else if(!n || *std::max_element(peaks,peaks+540)==0)
@@ -701,7 +770,50 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
                        cut.getToggleState(),reverse.getToggleState(),loop.getToggleState(),lo);
         updateListenButton();
     }
+    struct Edit {
+        int lo,hi,left,span;
+        bool selected,reversed,trim;
+    };
+    std::vector<Edit> undoStack;
+    void remember(bool flipped=false,bool trimmed=false){
+        if(!editable())return;
+        if(!manual)frozen=true;
+        if(undoStack.size()>=64)undoStack.erase(undoStack.begin());
+        undoStack.push_back({lo,hi,left,span,selected,reverse.getToggleState()!=flipped,cut.getToggleState()!=trimmed});
+    }
+    void selectAll(bool highlight){
+        p.preview.stop();
+        selected=highlight;lo=0;hi=total();
+        ++revision;music={};updateListenButton();repaint();
+    }
+    bool undoEdit(){
+        if(!editable() || undoStack.empty() || selecting)return false;
+        auto prev=undoStack.back();undoStack.pop_back();
+        p.preview.stop();
+        lo=prev.lo;hi=prev.hi;left=prev.left;span=prev.span;selected=prev.selected;
+        reverse.setToggleState(prev.reversed,dontSendNotification);
+        cut.setToggleState(prev.trim,dontSendNotification);
+        ++revision;music={};redrawWave();updateListenButton();repaint();
+        return true;
+    }
     bool keyPressed(const KeyPress& key)override{
+        if(!editable() || selecting)return false;
+        auto mods=key.getModifiers().withoutMouseButtons().getRawFlags();
+        if(mods==ModifierKeys::commandModifier){
+            if(key.isKeyCode('Z'))return undoEdit();
+            if(!key.isKeyCode('A'))return false;
+            remember();selectAll(true);return true;
+        }
+        if(mods!=0)return false;
+        if(key.isKeyCode(KeyPress::escapeKey) && selected){
+            remember();selectAll(false);return true;
+        }
+        if(key.isKeyCode('F') && selected && hi>lo){
+            if(left!=lo || span!=hi-lo){
+                remember();left=lo;span=hi-lo;redrawWave();repaint();
+            }
+            return true;
+        }
         if(key.getKeyCode()==KeyPress::spaceKey && editable()){toggleListen();return true;}
         return false;
     }
@@ -727,7 +839,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     }
     void mouseDoubleClick(const MouseEvent& e)override{
         if(!editable() || !wave.contains(e.getPosition()))return;
-        fullView();repaint();
+        remember();fullView();repaint();
     }
     void mouseDown(const MouseEvent& e)override{
         dragging=selecting=false;
@@ -742,17 +854,20 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         if(selected && !e.mods.isShiftDown() && std::abs(x-column(lo))<=5)anchor=hi;
         else if(selected && !e.mods.isShiftDown() && std::abs(x-column(hi))<=5)anchor=lo;
         else if(selected && anchor>=lo && anchor<hi && !e.mods.isShiftDown())return;
-        else if(!e.mods.isShiftDown() && !marks.empty()){pickSlice(x);return;}
+        else if(!e.mods.isShiftDown() && !marks.empty()){remember();pickSlice(x);return;}
+        selectionChanged=false;
         p.preview.stop();
         ++revision;music={};selecting=true;updateListenButton();
         repaint();
     }
-    void mouseUp(const MouseEvent&)override{selecting=false;updateListenButton();repaint();}
+    bool selectionChanged=false;
+    void mouseUp(const MouseEvent&)override{dragging=selecting=false;updateListenButton();repaint();}
     void mouseDrag(const MouseEvent& e)override{
         if(e.mods.isPopupMenu() || dragging || e.getDistanceFromDragStart()<4) return;
         if(selecting){
             int end=sampleAt(e.x);
             if(end==anchor)return;
+            if(!selectionChanged){remember();selectionChanged=true;}
             selected=true;lo=std::min(anchor,end);hi=std::max(anchor,end);
             repaint();return;
         }
@@ -761,7 +876,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
             dragging=true;
             auto path=writeNotes(music);
             if(!path.existsAsFile()) p.error="No detected notes to export";
-            else if(!DragAndDropContainer::performExternalDragDropOfFiles({path.getFullPathName()},false,this))
+            else if(!DragAndDropContainer::performExternalDragDropOfFiles({path.getFullPathName()},false,this,[safe=Component::SafePointer<Panel>(this)]{if(safe)safe->dragging=false;}))
                 p.error="Could not drag MIDI";
             else p.error.clear();
             return;
@@ -779,16 +894,17 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
             clip.first=range.getStart();clip.last=range.getEnd();
             file=clip.render(r,cut.getToggleState(),reverse.getToggleState());
         }
+        if(file.existsAsFile())lastSaved=file;
         outgoingWav=file;
         auto finish=[safe=Component::SafePointer<Panel>(this),file]{
             // JUCE delivers filesDropped asynchronously after a native drop.
             MessageManager::callAsync([safe,file]{
-                if(safe && safe->outgoingWav==file)safe->outgoingWav=File();
+                if(safe && safe->outgoingWav==file){safe->outgoingWav=File();safe->dragging=false;}
             });
         };
         if(!file.existsAsFile() || !DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()},false,this,finish)){
             finish();
-            p.error="Could not drag WAV. Check the Music folder.";
+            p.error="Could not drag WAV. Check the save folder.";
         }
     }
 };

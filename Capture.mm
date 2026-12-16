@@ -33,12 +33,22 @@ struct Capture {
     }
     bool openTap(pid_t pid,const std::string& target){
         CATapDescription* desc=nil;
-        if(target.empty()){
+        if(target.empty() || target.rfind("output:",0)==0){
         AudioObjectID host=0;
         UInt32 size=sizeof(host);
         AudioObjectPropertyAddress addr{kAudioHardwarePropertyTranslatePIDToProcessObject,kAudioObjectPropertyScopeGlobal,0};
         if(AudioObjectGetPropertyData(kAudioObjectSystemObject,&addr,sizeof(pid),&pid,&size,&host)||!host) return false;
-        desc=[[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[@(host)]];
+        if(target.empty())desc=[[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[@(host)]];
+        else{
+            for(auto& output:stereoOutputs()){
+                if(output.id!=target)continue;
+                auto split=target.find(':',7);
+                NSString* uid=[NSString stringWithUTF8String:target.c_str()+split+1];
+                desc=[[CATapDescription alloc] initExcludingProcesses:@[@(host)] andDeviceUID:uid withStream:atoi(target.c_str()+7)];
+                break;
+            }
+            if(!desc){pipe->state=-3;return false;}
+        }
         }else{
             NSMutableArray<NSNumber*>* ids=[NSMutableArray array];
             for(auto& source:audioSources(pid))

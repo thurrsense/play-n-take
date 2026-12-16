@@ -15,7 +15,7 @@ build/sheen.o: $(M)/juce_graphics/juce_graphics_Sheenbidi.c
 	clang -mmacosx-version-min=14.2 -O2 -I$(M) -include Config.h -c $< -o $@
 build/time.o: $(M)/juce_core/juce_core_CompilationTime.cpp
 	clang++ $(FLAGS) -c $< -o $@
-build/main.o: Main.mm Audition.h Sources.h Edits.h MidiExport.h Harmony.h Classic.h Skin.h Bridge.h History.h Config.h
+build/main.o: Main.mm EditorTools.h Audition.h Sources.h Edits.h MidiExport.h Harmony.h Classic.h Skin.h Bridge.h History.h Config.h
 	clang++ $(FLAGS) -fobjc-arc -c $< -o $@
 $(B)/MacOS/PlayNTake: $(OBJ) Info.plist
 	mkdir -p $(B)/MacOS
@@ -42,3 +42,12 @@ classic: $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ))
 	clang++ $(FLAGS) -fobjc-arc -DTEST_TAKE -DCLASSIC_SKIN Preview.mm $^ $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -framework ImageIO -o build/classic
 editor: $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ))
 	clang++ $(FLAGS) -fobjc-arc -DTEST_TAKE -DEDITOR_SHOT Preview.mm $^ $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -framework ImageIO -o build/editor
+
+# Standalone menu bar app. Uses output only for preview.
+standalone: helper $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ)) build/audio_devices.o
+	mkdir -p build/PlayNTake.app/Contents/MacOS
+	cp Desktop.plist build/PlayNTake.app/Contents/Info.plist
+	mkdir -p build/PlayNTake.app/Contents/Helpers
+	ditto "build/PlayNTake Capture.app" "build/PlayNTake.app/Contents/Helpers/PlayNTake Capture.app"
+	clang++ $(FLAGS) -fobjc-arc -DPNT_APP Desktop.mm $(filter %.o,$^) $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -o build/PlayNTake.app/Contents/MacOS/PlayNTake
+	codesign --force --sign - build/PlayNTake.app
