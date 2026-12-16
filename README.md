@@ -38,9 +38,9 @@ In Live, open **Settings → Plug-Ins**, enable **Use VST3 Plug-In System Folder
 2. Click **Record**, then **Stop**. The first time you capture Mac audio, allow **PlayNTake Capture** to record system audio.
 3. Drag across the waveform to select a passage. Drag the selection from its center onto an audio track, or use **Drag WAV**. Use **Drag MIDI** to drop the detected notes onto a MIDI track.
 
-**History** defaults to **0 s** for manual recording. Choose **5, 10, 15, or 30 s** to keep a rolling buffer and grab something you just heard. Zooming or selecting freezes the view while capture continues. Click **Resume** to return to the latest audio.
+**History** defaults to **0 s** for manual recording. Click **Capture** to start with 10 seconds or the last length used in this session. Switch it off to return to manual mode. Choose **5, 10, 15, or 30 s** to keep a rolling buffer and grab something you just heard. Zooming or selecting freezes the view while capture continues. Click **Resume** to return to the latest audio.
 
-> Closing the plug-in window leaves capture running. Click **Stop** to end a manual recording or the power button under **Capture** to stop buffering. Changing the source or history length clears the buffer.
+> Closing the plug-in window leaves capture running. Click **Stop** to end a manual recording or the **Capture** switch to stop buffering. Changing the source or history length clears the buffer.
 
 ## Editor
 
@@ -53,7 +53,7 @@ Drag a mono or stereo **WAV, AIFF, or MP3** from Finder into the plug-in to edit
 | --- | --- |
 | Adjust a selection | Drag either edge |
 | Start a new selection inside the current one | Hold `Shift` and drag |
-| Zoom around the pointer | Scroll up or down |
+| Zoom around the pointer | Pinch on the trackpad or scroll up or down over the waveform |
 | Pan across the waveform | Hold `Shift` and scroll, or scroll horizontally |
 | Start or stop playback | Right-click the waveform or press `Space` with the editor focused |
 | Reset selection and zoom | Double-click the waveform |

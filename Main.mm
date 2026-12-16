@@ -160,6 +160,7 @@ struct Plugin : AudioProcessor {
     int importFrames=0;
     std::atomic<bool> mac{false};
     std::atomic<int> seconds{0};
+    int lastHistory=10;
     std::atomic<double> hostRate{0};
     bool opened=false;
     String error;
@@ -272,7 +273,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     }
 
     TextButton cut{"Auto Trim"},reverse{"Reverse"};
-    Rectangle<int> midiDrop{675,272,111,42};
+    Rectangle<int> midiDrop{657,273,129,40};
     void chooseSource(){
         auto list=audioSources(getpid());
         PopupMenu options;
@@ -296,7 +297,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     uint64_t revision=1,requested=0;
     int tick=0,hover=-1;
     #ifndef CLASSIC_SKIN
-    static constexpr int timelineY=434;
+    static constexpr int timelineY=422;
     #else
     static constexpr int timelineY=393;
     #endif
@@ -333,13 +334,15 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         if(hover>=0 && n) idx=hover*n/540;
         else while(idx>0 && frames[idx].notes.isEmpty()) --idx;
         auto slot=[&](int x,int w,String title,String value){
-            skin.label(g,title,skin.pink,x,timelineY-51,w,16,12,Justification::centredLeft);
-            skin.label(g,value.isEmpty()?"--":value,skin.ice,x,timelineY-33,w,32,24,Justification::centredLeft);
+            skin.legend(g,title,x,362,w);
+            g.setFont(skin.ui(25));
+            g.setColour(value.isEmpty()?Colour(0xff777782):skin.ice);
+            g.drawFittedText(value.isEmpty()?"--":value,x,timelineY-42,w,32,Justification::centredLeft,1);
         };
-        slot(246,184,"NOTES",n?frames[idx].notes:String());
-        slot(438,101,"CHORD",n?frames[idx].chord:String());
-        slot(550,143,"KEY",music.key);
-        slot(700,86,"BPM",music.bpm?String(music.bpm):String());
+        slot(246,177,"NOTES",n?frames[idx].notes:String());
+        slot(445,85,"CHORD",n?frames[idx].chord:String());
+        slot(554,131,"KEY",music.key);
+        slot(707,79,"BPM",music.bpm?String(music.bpm):String());
         g.setColour(skin.ink);g.fillRoundedRectangle(timeline.toFloat(),4);
         if(!n){
             skin.label(g,scan.valid()?"ANALYZING...":"PITCH ANALYSIS",Colour(0xffb49ec3),246,timelineY,540,29,13);
@@ -386,7 +389,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
             auto was=panel.skin.energy;
             panel.animate(panel.r.peak.exchange(0),dt);
             if(panel.p.preview.active)panel.repaint(panel.wave);
-            if(was>0 || panel.skin.energy>0) panel.repaint(0,70,220,432);
+            if(was>0 || panel.skin.energy>0) panel.repaint(0,0,220,502);
         }
     } lights{*this};
     bool pending=false;
@@ -394,7 +397,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     TextButton track{"Track"},mac{"Mac"},record,live{"Resume"},power;
     ComboBox length;
     TooltipWindow hints{this,400};
-    Rectangle<int> wave{246,101,540,132}, drop{460,272,205,42};
+    Rectangle<int> wave{246,101,540,132}, drop{520,273,129,40};
     juce::AudioBuffer<float> view;
     bool frozen=false,selecting=false,dragging=false,manual=false;
     int anchor=0,lo=0,hi=0;
@@ -404,7 +407,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     Panel(Plugin& owner):AudioProcessorEditor(owner),p(owner),r(p.rec){
         setSize(812,502);
         setWantsKeyboardFocus(true);
-        loop.setBounds(296,466,66,30);slices.setBounds(368,466,111,30);
+        loop.setBounds(296,457,66,30);slices.setBounds(368,457,111,30);
         loop.setTooltip("Repeat playback of this selection");
         slices.setTooltip("Select between attacks / Shift-drag for manual selection");
         loop.onClick=[this]{
@@ -417,7 +420,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         };
         addAndMakeVisible(listen);
         listen.setName("transport");
-        listen.setBounds(246,466,44,30);
+        listen.setBounds(246,457,44,30);
         listen.onClick=[this]{toggleListen();};
         listen.setWantsKeyboardFocus(false);
         setLookAndFeel(&skin);
@@ -431,11 +434,11 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         length.setColour(ComboBox::arrowColourId,skin.cyan);
         length.setColour(ComboBox::outlineColourId,Colour(0xff4b4658));
         for(auto* b:{&track,&mac,&record,&live,&power}) addAndMakeVisible(b);
-        track.setBounds(246,47,90,35); mac.setBounds(339,47,90,35);
-        length.setBounds(475,47,106,35); power.setBounds(654,47,132,35);
+        track.setBounds(246,41,88,36); mac.setBounds(338,41,88,36);
+        length.setBounds(479,41,120,36); power.setBounds(664,41,122,36);
         live.setBounds(690,244,96,24); record.setBounds(66,127,88,88);
         addAndMakeVisible(length);
-        cut.setBounds(246,272,104,42);reverse.setBounds(355,272,97,42);
+        cut.setBounds(246,273,129,40);reverse.setBounds(383,273,129,40);
         for(auto* b:{&cut,&reverse,&loop,&slices}){
             addAndMakeVisible(b);b->setClickingTogglesState(true);
             b->setColour(TextButton::buttonColourId,Colour(0xff393145));
@@ -446,10 +449,13 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         reverse.onClick=[this]{flipTimeline();};
         for(int n:{0,5,10,15,30}) length.addItem(String(n)+" s",n+1);
         length.setSelectedId(p.seconds+1,dontSendNotification);
-        length.onChange=[this]{p.seconds=length.getSelectedId()-1; reset(p.seconds>0);};
+        length.onChange=[this]{setHistory(length.getSelectedId()-1);};
         track.onClick=[this]{p.mac=false;reset(p.seconds>0);};
         mac.onClick=[this]{chooseSource();};
-        power.onClick=[this]{if(p.seconds>0) reset(!r.armed && !r.pipe);};
+        power.onClick=[this]{
+            if(r.writer || pending)return;
+            setHistory((r.armed || r.pipe)?0:(p.seconds>0?p.seconds.load():p.lastHistory));
+        };
         live.onClick=[this]{clearTools();p.preview.stop();selected=false;left=span=0;++revision;music={};frozen=manual=false; shown=-1; timerCallback();};
         record.onClick=[this]{
             clearTools();
@@ -477,6 +483,13 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         r.peak=0; lights.startTimerHz(30);
         startTimerHz(12); timerCallback();
     }
+    void setHistory(int seconds){
+        if(p.seconds>0)p.lastHistory=p.seconds.load();
+        if(seconds>0)p.lastHistory=seconds;
+        p.seconds=seconds;
+        length.setSelectedId(seconds+1,dontSendNotification);
+        reset(seconds>0);
+    }
     void clearTools(){
         reverse.setToggleState(false,dontSendNotification);
         p.imported=File();marks.clear();
@@ -499,7 +512,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     }
     void timerCallback()override{
         if(r.pipe && !r.armed) r.connect(std::max(5,p.seconds.load()));
-        if(pending && r.pipe && r.pipe->state<0){
+        if(!r.writer && r.pipe && r.pipe->state<0){
             pending=false;
             p.error=r.pipe->state==-3?"Source unavailable. Start playback and select the app again.":"Check PlayNTake Capture permission and retry";
             r.disarm();
@@ -524,12 +537,14 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         if(p.preview.failed.exchange(false))p.error="Could not read preview audio";
         for(auto* b:{&track,&mac,&power}) b->setEnabled(!running && !pending);
         length.setEnabled(!running && !pending);
-        power.setEnabled(p.seconds>0 && !running);
         record.setEnabled(r.armed || p.seconds==0);
         live.setVisible(p.seconds>0 && (frozen || manual));
-        power.setButtonText(p.seconds==0?"Manual":(r.armed || r.pipe)?"Disable":"Enable");
-        power.setTooltip(p.seconds==0?"Manual mode  /  Select a history length to enable buffering":
-                        (r.armed || r.pipe)?"Disable background capture":"Enable background capture");
+        bool starting=r.pipe && !r.armed && !pending;
+        power.setButtonText(starting?"Starting":p.seconds==0?"Manual":r.armed?"Disable":"Enable");
+        if(running || pending)power.setTooltip("Stop recording before changing background capture");
+        else if(starting)power.setTooltip("Cancel background capture");
+        else if(r.armed)power.setTooltip("Stop buffering and switch to manual recording");
+        else power.setTooltip("Enable background capture / "+String(p.seconds>0?p.seconds.load():p.lastHistory)+" s");
         auto active=skin.cyan,off=Colour(0xff392a49);
         track.setColour(TextButton::buttonColourId,p.mac?off:active);
         mac.setColour(TextButton::buttonColourId,p.mac?active:off);
@@ -544,13 +559,13 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         skin.chassis(g,level);
         drawMusic(g);
         auto caption=[&](String text,int x){
-            skin.label(g,text,Colour(0xffd0c8df),x,24,180,19,12,Justification::centredLeft);
+            skin.legend(g,text,x,18,180);
         };
-        caption(p.mac && r.sourceName.isNotEmpty()?r.sourceName:"INPUT",246); caption("HISTORY",475); caption("CAPTURE",654);
-        g.setColour(r.armed?mint:skin.pink);g.fillEllipse(771,29,9,9);
-        g.setColour(Colour(0xff393644));g.fillRoundedRectangle(238,92,556,150,8);
-        g.setColour(Colour(0xff12111a));g.fillRoundedRectangle(239,93,554,148,7);
-        g.setColour(Colour(0xff242231));
+        caption(p.mac && r.sourceName.isNotEmpty()?r.sourceName:"INPUT",246); caption("HISTORY",479); caption("CAPTURE",664);
+
+        g.setColour(Colour(0xff393941));g.fillRoundedRectangle(238,92,556,150,8);
+        g.setColour(Colour(0xff101116));g.fillRoundedRectangle(239,93,554,148,7);
+        g.setColour(Colour(0xff212129));
         for(int i=0;i<=540;i+=27) g.drawVerticalLine(wave.getX()+i,101,233);
         for(int i=0;i<=132;i+=22) g.drawHorizontalLine(101+i,246,786);
         int n=total();
@@ -562,7 +577,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
                 for(int x:{a,b}) g.fillRect(wave.getX()+x-1,wave.getY(),2,wave.getHeight());
             }
             for(int i=0;i<540;++i){
-                g.setColour(i>=a && i<b?mint:Colour(0xff796889));
+                g.setColour(i>=a && i<b?mint:Colour(0xff716884));
                 float h=jlimit(1.f,64.f,peaks[i]*64);
                 g.drawVerticalLine(wave.getX()+i,167-h,167);
                 g.setOpacity(.63f);g.drawVerticalLine(wave.getX()+i,167,167+h);
@@ -574,33 +589,27 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         }
         if(overFile || !n){
             if(overFile){g.setColour(dark.withAlpha(.9f));g.fillRect(wave);}
-            skin.label(g,overFile?"Drop to open":"Drop WAV, AIFF or MP3 here",skin.ice,246,143,540,48,16);
+            g.setColour(skin.ice);g.setFont(skin.ui(17));g.drawText(overFile?"Drop to open":"Drop WAV, AIFF or MP3 here",246,143,540,48,Justification::centred);
         }
         int playhead=p.preview.cursor;
         if(playhead>=left && playhead<left+span){
             g.setColour(Colours::white);g.fillRect(wave.getX()+column(playhead),101,2,132);
         }
-        g.setFont(skin.face(14));g.setColour(mint);
+        g.setFont(skin.mono(13));g.setColour(mint);
         String status=selected?"SLICE":p.imported!=File()?"FILE":manual?"TAKE":!r.armed?"OFF":frozen?"SELECTION":"LIVE";
         if((manual||r.armed) && currentRate()>0)status+="   "+String((hi-lo)/currentRate(),3)+" s";
         if(span && span<n)status+="    "+String(double(n)/span,1)+"x";
         if(r.writer) status+="      REC   "+String(r.frames.load()/r.rate,1)+" s";
         g.drawText(status,246,239,330,28,Justification::centredLeft);
         bool ready=manual || (p.seconds>0 && hi>lo);
-        g.setColour(ready?skin.pink:Colour(0xff363340));g.fillRoundedRectangle(drop.toFloat(),6);
-        g.setColour(ready?dark:Colours::lightgrey);
-        g.setFont(skin.face(17));
-        g.drawText(ready?"Drag WAV":r.writer?"Recording...":"WAV",drop,Justification::centred);
+        skin.exportKey(g,drop,skin.pink,"Drag WAV",ready,drop.contains(getMouseXYRelative()));
         bool hasMidi=std::any_of(music.frames.begin(),music.frames.end(),[](auto& f){return !f.midi.empty();});
-        g.setColour(hasMidi?mint:Colour(0xff363340));g.fillRoundedRectangle(midiDrop.toFloat(),6);
-        g.setColour(hasMidi?dark:Colours::lightgrey);
-        g.drawText(hasMidi?"Drag MIDI":"MIDI",midiDrop,Justification::centred);
-        g.setColour(Colour(0xffbab4c8));g.setFont(skin.face(14));
+        skin.exportKey(g,midiDrop,mint,"Drag MIDI",hasMidi,midiDrop.contains(getMouseXYRelative()));
         String msg=!r.armed?"Press Enable to start buffering":frozen?"Drag the highlighted audio to Live. Resume returns to the latest audio.":"Drag across the waveform to select audio";
         if(p.seconds==0) msg=r.writer?"Recording  /  Press Stop to export":"History off  /  Press Record to start";
-        if(editable()) msg=selected?"Space or right-click to listen   /   Drag to Live   /   Double-click to reset":"Drag to select   /   Scroll to zoom   /   Space to listen";
+        if(editable()) msg=selected?"Space to listen      /      Drag to Live      /      Double-click to reset":"Drag to select   /   Pinch or scroll to zoom   /   Space to listen";
         auto hint=slices.getToggleState()?(marks.empty()?"No attacks found / Try zooming in":"Click a slice or Shift-drag"):p.imported.getFileName();
-        skin.label(g,hint,skin.ice,486,466,300,30,13,Justification::centredRight);
+        g.setColour(Colour(0xffaaaab8));g.setFont(skin.mono(12));g.drawText(hint,486,457,300,30,Justification::centredRight);
         if(r.pipe && !manual){
             if(r.pipe->state==-3)msg="Source unavailable. Start playback and select the app again.";
             else if(r.pipe->state<0) msg="Capture failed. Check PlayNTake Capture permission and retry Mac.";
@@ -610,7 +619,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         }
         if(r.dropped) msg="Warning  /  missing audio blocks";
         if(p.error.isNotEmpty()) msg=p.error;
-        g.drawText(msg,246,316,540,32,Justification::centredLeft);
+        g.setFont(skin.ui(14));g.drawText(msg,246,316,540,32,Justification::centredLeft);
     }
     int left=0,span=0;
     bool selected=false;
@@ -658,7 +667,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     }
     void redrawWave(){
         ++waveRevision;
-        if(manual){marks.clear();std::fill_n(peaks,540,0.f);updatePeaks();return;}
+        if(manual){marks.clear();updatePeaks();return;}
         if(!span)return;
         int begin=sourceRange(left,left+span).getStart();
         for(int i=0;i<540;++i){
@@ -671,6 +680,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         p.preview.stop();
         ++revision;music={};selected=selecting=false;
         left=lo=0;hi=span=total();
+        if(manual)std::fill_n(peaks,540,0.f);
         updateListenButton();
         redrawWave();
     }
@@ -697,16 +707,23 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     }
     void zoom(int x,float amount,float pan){
         if(!editable() || span<=0)return;
+        int n=total(),pixel=jlimit(0,540,x-wave.getX());
+        int width=jlimit(std::min(n,128),n,int(std::round(span*std::exp2(-jlimit(-1.5,1.5,double(amount))))));
+        int64_t origin=sampleAt(x)-int64_t(pixel)*width/540-std::llround(width*double(pan));
+        int newLeft=int(jlimit<int64_t>(0,n-width,origin));
+        if(width==span && newLeft==left)return;
         if(!manual)frozen=true;
-        int focus=sampleAt(x),n=total();
-        int width=jlimit(std::min(n,128),n,int(std::round(span*std::exp2(-jlimit(-1.5f,1.5f,amount)))));
-        left=jlimit(0,n-width,focus-int(int64_t(jlimit(0,540,x-wave.getX()))*width/540)-int(width*pan));
-        span=width;redrawWave();repaint();
+        left=newLeft;span=width;redrawWave();repaint();
+    }
+    void mouseMagnify(const MouseEvent& e,float factor)override{
+        if(wave.contains(e.getPosition()) && std::isfinite(factor) && factor>0 && factor!=1)
+            zoom(e.x,std::log2(factor),0);
     }
     void mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& d)override{
         if(!wave.contains(e.getPosition()))return;
         if(e.mods.isShiftDown())zoom(e.x,0,d.deltaX+d.deltaY);
-        else zoom(e.x,d.deltaY*3,d.deltaX);
+        else if(std::abs(d.deltaX)>std::abs(d.deltaY))zoom(e.x,0,d.deltaX);
+        else zoom(e.x,d.deltaY*3,0);
     }
     void mouseDoubleClick(const MouseEvent& e)override{
         if(!editable() || !wave.contains(e.getPosition()))return;

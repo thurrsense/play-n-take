@@ -4,6 +4,15 @@ struct Skin : LookAndFeel_V4 {
     static Font face(float size){
         return Font(FontOptions("DIN Alternate",size,Font::bold)).withExtraKerningFactor(.045f);
     }
+    static Font ui(float size){return face(size);}
+    static Font mono(float size){return face(size);}
+    void legend(Graphics& g,String text,int x,int y,int w){
+        label(g,text,ice,x,y,w,16,12,Justification::centredLeft);
+    }
+    void exportKey(Graphics& g,Rectangle<int> r,Colour tone,String text,bool ready,bool){
+        g.setColour(ready?tone:ink);g.fillRoundedRectangle(r.toFloat(),6);
+        label(g,text,ready?ink:ice,r.getX(),r.getY(),r.getWidth(),r.getHeight(),16);
+    }
     Font getComboBoxFont(ComboBox&) override{return face(16);}
     static void label(Graphics& g,String text,Colour c,int x,int y,int w,int h,float size,int align=Justification::centred){
         g.setColour(c);

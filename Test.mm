@@ -9,6 +9,18 @@ int main(){
     if(!panel.listen.isVisible() || panel.listen.isEnabled() ||
        transport.getY()!=panel.loop.getY() || transport.getRight()>=panel.loop.getX())return 68;
     if(p.seconds!=0 || p.rec.armed || p.rec.pipe || panel.length.getText()!="0 s") return 9;
+    if(!panel.power.isEnabled())return 72;
+    panel.power.onClick();
+    if(!p.rec.armed || p.seconds!=10 || panel.length.getText()!="10 s" || panel.power.getButtonText()!="Disable")return 73;
+    panel.power.onClick();
+    if(p.rec.armed || p.seconds!=0 || !panel.record.isEnabled() || panel.length.getText()!="0 s")return 74;
+    panel.length.setSelectedId(16,sendNotificationSync);
+    panel.power.onClick();
+    panel.power.onClick();
+    if(!p.rec.armed || p.seconds!=15 || panel.length.getText()!="15 s")return 75;
+    panel.power.onClick();
+    if(p.rec.armed || p.seconds!=0)return 76;
+    puts("Capture from manual mode, switch off and restore history OK");
     p.mac=true; panel.reset(false);
     if(p.rec.pipe || p.rec.armed) return 10;
     panel.track.onClick();
@@ -20,7 +32,7 @@ int main(){
         if(restored.seconds!=value) return 12;
     }
     p.setPlayConfigDetails(2,2,48000,512);
-    panel.record.onClick(); if(!p.rec.writer) return 1;
+    panel.record.onClick(); if(!p.rec.writer || panel.power.isEnabled()) return 1;
     juce::AudioBuffer<float> b(2,512);
     MidiBuffer midi;
     for(int i=0;i<512;i++){ b.setSample(0,i,0.25f); b.setSample(1,i,-0.5f); }
@@ -34,7 +46,21 @@ int main(){
     panel.scan.wait();panel.timerCallback();
     if(panel.music.frames.empty())return 18;
     if(panel.total()!=51200 || panel.sampleAt(516)!=25600)return 26;
-    panel.zoom(516,1,0);
+    auto gesture=[&](float x,float y){
+        return MouseEvent(Desktop::getInstance().getMainMouseSource(),{x,y},{},0,0,0,0,0,
+                          &panel,&panel,Time::getCurrentTime(),{x,y},{},0,false);
+    };
+    panel.mouseMagnify(gesture(381,80),2.f);
+    if(panel.span!=51200)return 69;
+    panel.mouseMagnify(gesture(381,165),2.f);
+    if(panel.span!=25600 || panel.sampleAt(381)!=12800)return 70;
+    MouseWheelDetails swipe{};swipe.deltaX=-.1f;swipe.deltaY=.002f;
+    panel.mouseWheelMove(gesture(381,165),swipe);
+    if(panel.span!=25600 || panel.left<=6400)return 71;
+    panel.mouseMagnify(gesture(381,165),.5f);
+    if(panel.span!=51200 || panel.left!=0)return 72;
+    puts("Trackpad pinch, focus, bounds and horizontal pan OK");
+    panel.mouseMagnify(gesture(516,165),2.f);
     if(panel.span!=25600 || panel.sampleAt(516)!=25600 || panel.sampleAt(246)!=12800)return 27;
     if(!panel.listen.isVisible())return 39;
     panel.selecting=true;panel.updateListenButton();

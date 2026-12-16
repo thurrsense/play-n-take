@@ -4,7 +4,44 @@ struct Skin : LookAndFeel_V4 {
     static Font face(float size){
         return Font(FontOptions("Avenir Next", "Demi Bold",size)).withExtraKerningFactor(size<14?.1f:.012f);
     }
-    Font getComboBoxFont(ComboBox&) override{return face(16);}
+    static Font ui(float size){
+        return Font(FontOptions("Helvetica Neue","Medium",size)).withExtraKerningFactor(.008f);
+    }
+    static Font mono(float size){
+        return Font(FontOptions("Menlo","Regular",size));
+    }
+    static void legend(Graphics& g,String s,int x,int y,int w){
+        g.setColour(Colour(0xffaba9b8));g.setFont(mono(12).withExtraKerningFactor(.085f));
+        g.drawText(s,x,y,w,16,Justification::centredLeft);
+    }
+    static void keycap(Graphics& g,Rectangle<float> box,Colour accent,bool on,bool hover){
+        auto r=box.reduced(.65f);
+        g.setColour(Colour(0xff101015));g.fillRoundedRectangle(r,5);
+        r.removeFromBottom(1);
+        auto top=on?accent.withMultipliedBrightness(.28f):Colour(0xff35353f);
+        auto low=on?accent.withMultipliedBrightness(.19f):Colour(0xff282830);
+        metal(g,r.getY(),r.getHeight(),hover?top.brighter(.11f):top,low);
+        g.fillRoundedRectangle(r,5);
+        g.setColour(on?accent.withAlpha(.6f):Colour(0xff494952));g.drawRoundedRectangle(r,5,1);
+    }
+    Font getComboBoxFont(ComboBox&) override{return mono(16);}
+    void drawComboBox(Graphics& g,int w,int h,bool down,int,int,int,int,ComboBox&)override{
+        keycap(g,{0,0,float(w),float(h)},cyan,false,down);
+        g.setColour(ice);g.drawLine(w-24,15,w-20,19,1.3);g.drawLine(w-20,19,w-16,15,1.3);
+    }
+    void positionComboBoxText(ComboBox& b,Label& l) override{
+        l.setBounds(14,0,b.getWidth()-42,b.getHeight()-1);l.setFont(mono(16));
+    }
+    void exportKey(Graphics& g,Rectangle<int> r,Colour tone,String text,bool ready,bool hover){
+        auto c=ready?tone:Colour(0xff93929d);
+        auto rect=r.toFloat().reduced(.6f);
+        g.setColour(ready?c.withAlpha(hover?.24f:.105f):Colour(0xff26262e));g.fillRoundedRectangle(rect,5);
+        g.setColour(c.withAlpha(ready?.5f:.2f));g.drawRoundedRectangle(rect,5,1);
+        g.setColour(c);
+        for(int i=0;i<6;++i)g.fillEllipse(r.getX()+14+(i%2)*5,r.getY()+14+(i/2)*5,2.4f,2.4f);
+        g.setFont(ui(16));g.drawText(text,r.translated(9,0),Justification::centred);
+    }
+
     static void label(Graphics& g,String text,Colour c,int x,int y,int w,int h,float size,int align=Justification::centred){
         g.setColour(c);
         g.setFont(face(size));
@@ -14,25 +51,23 @@ struct Skin : LookAndFeel_V4 {
         g.setGradientFill(ColourGradient(top,0,y,bottom,0,y+h,false));
     }
     void drawButtonBackground(Graphics& g,Button& b,const Colour& colour,bool over,bool down)override{
+        if(b.getName()!="core"){
+            if(b.getButtonText()!="Resume")
+                keycap(g,b.getLocalBounds().toFloat(),cyan,b.getToggleState() || colour==cyan,over || down);
+            return;
+        }
         auto rect=b.getLocalBounds().toFloat().reduced(.6f);
-        bool core=b.getName()=="core";
-        auto c=b.getToggleState() || colour==cyan?cyan:Colour(0xff34313f);
-        if(core) c=b.getButtonText()=="Stop"?Colour(0xffae3356):Colour(0xff383441);
+        auto c=b.getButtonText()=="Stop"?Colour(0xffae3356):Colour(0xff383441);
         if(over)c=c.brighter(.11f);
         if(down)c=c.darker(.17f);
         if(!b.isEnabled())c=c.darker(.18f);
-        if(core){
-            metal(g,1,86,c.brighter(.11f),c.darker(.28f));
-            g.fillEllipse(rect);
-            g.setColour(ice.withAlpha(.22f));g.drawEllipse(rect,1);
-        }else{
-            g.setColour(c);g.fillRoundedRectangle(rect,7);
-            g.setColour(ice.withAlpha(.09f));g.drawRoundedRectangle(rect,7,1);
-        }
+        metal(g,1,86,c.brighter(.11f),c.darker(.28f));
+        g.fillEllipse(rect);
+        g.setColour(ice.withAlpha(.22f));g.drawEllipse(rect,1);
     }
     void drawButtonText(Graphics& g,TextButton& b,bool,bool)override{
         bool core=b.getName()=="core";
-        auto c=b.getToggleState() || b.findColour(TextButton::buttonColourId).getPerceivedBrightness()>.65f?ink:ice;
+        auto c=b.getToggleState() || b.findColour(TextButton::buttonColourId)==cyan?cyan:ice;
         if(b.getName()=="transport"){
             const bool playing=b.getButtonText()=="Stop";
             g.setColour((playing?pink:cyan).withAlpha(b.isEnabled()?1.f:.32f));
@@ -64,14 +99,42 @@ struct Skin : LookAndFeel_V4 {
             }
             return;
         }
-        if(b.getName()=="power" && b.getButtonText()!="Manual"){
-            bool on=b.getButtonText()=="Disable";
-            g.setColour((on?cyan:ice).withAlpha(b.isEnabled()?1.f:.6f));
-            float x=b.getWidth()*.5f,y=b.getHeight()*.5f;
-            Path arc;
-            arc.addCentredArc(x,y+1,8,8,0,.60f,MathConstants<float>::twoPi-.60f,true);
-            arc.startNewSubPath(x,y-9);arc.lineTo(x,y);
-            g.strokePath(arc,PathStrokeType(2,PathStrokeType::curved,PathStrokeType::rounded));
+        if(b.getName()=="power"){
+            Graphics::ScopedSaveState save(g);
+            if(!b.isEnabled())g.setOpacity(.55f);
+            bool starting=b.getButtonText()=="Starting";
+            bool on=b.getButtonText()=="Disable" || starting;
+            g.setColour(on?cyan:Colour(0xff464652));g.fillRoundedRectangle(78,9,34,17,9);
+            g.setColour(on?ink:ice);g.fillEllipse(on?97:80,11,13,13);
+            g.setColour(on?cyan:ice);g.setFont(ui(15));
+            g.drawText(starting?"Starting":on?"Active":b.getButtonText()=="Manual"?"Manual":"Off",10,0,67,35,Justification::centredLeft);
+            return;
+        }
+        if(!core){
+            bool resume=b.getButtonText()=="Resume";
+            g.setColour((resume?cyan:c).withAlpha(b.isEnabled()?1.f:.46f));
+            g.setFont(ui(b.getHeight()>30?16:14));
+            int inset=0;
+            if(b.getButtonText()=="Reverse" || b.getButtonText()=="Auto Trim"){
+                inset=17;
+                Graphics::ScopedSaveState save(g);
+                g.addTransform(AffineTransform::translation(18,20));
+                if(b.getButtonText()=="Reverse"){
+                    for(int i:{-1,1}){
+                        g.drawLine(-7,3*i,7,3*i,1.3f);
+                        g.drawLine(7*i,3*i,3*i,-1*i,1.3f);
+                        g.drawLine(7*i,3*i,3*i,7*i,1.3f);
+                    }
+                }else{
+                    for(int i:{-1,1}){
+                        g.drawLine(6*i,-7,6*i,7,1.4f);
+                        g.drawLine(6*i,7*i,3*i,7*i,1.4f);
+                        g.drawLine(6*i,-7*i,3*i,-7*i,1.4f);
+                        g.drawLine(2*i,-3,2*i,3,1.4f);
+                    }
+                }
+            }
+            g.drawText(b.getButtonText(),inset,0,b.getWidth()-inset,b.getHeight()-1,resume?Justification::centredRight:Justification::centred);
             return;
         }
         if(core){
@@ -131,10 +194,30 @@ struct Skin : LookAndFeel_V4 {
     }
     void logo(Graphics& g){
         Graphics::ScopedSaveState save(g);
-        g.addTransform(AffineTransform::shear(-.15f,0));
-        auto font=Font(FontOptions("Avenir Next","Heavy",27)).withExtraKerningFactor(-.035f);
-        g.setFont(font);g.setColour(ink);
-        g.drawFittedText("PLAYNTAKE",15,19,200,34,Justification::centred,1);
+        GlyphArrangement word;
+        word.addLineOfText(Font(FontOptions("Avenir Next","Heavy",31)).withExtraKerningFactor(.002f),"PLAYNTAKE",0,0);
+        auto bounds=word.getBoundingBox(0,word.getNumGlyphs(),false);
+        g.addTransform(AffineTransform::translation(-bounds.getCentreX(),-bounds.getCentreY()).sheared(-.15f,0).translated(110,35));
+        Path letters,n;
+        for(int i=0;i<word.getNumGlyphs();++i){
+            Path glyph;word.getGlyph(i).createPath(glyph);
+            glyph.applyTransform(AffineTransform::translation(i<4?-2.f:i>4?2.f:0,0));
+            (i==4?n:letters).addPath(glyph);
+        }
+        auto b=letters.getBounds();
+        g.setColour(ink);
+        g.strokePath(letters,PathStrokeType(1.7f,PathStrokeType::curved));
+        ColourGradient flame(Colour(0xff70deff),0,b.getY(),Colour(0xffd5acff),0,b.getBottom(),false);
+        flame.addColour(.48,Colour(0xffb5e3ff));
+        g.setGradientFill(flame);g.fillPath(letters);
+        auto tint=[&](float t){
+            float mix=.5f+.5f*std::sin(MathConstants<float>::twoPi*(t+phase));
+            return Colour(0xff70deff).interpolatedWith(Colour(0xffd5acff),mix).withAlpha(energy);
+        };
+        ColourGradient wave(tint(0),b.getX(),b.getY(),tint(1),b.getRight(),b.getBottom(),false);
+        for(int i=1;i<24;i++)wave.addColour(i/24.,tint(i/24.f));
+        g.setGradientFill(wave);g.fillPath(letters);
+        g.setColour(Colours::black);g.fillPath(n);
     }
     float energy=0,phase=0,beat=1,kick=0;
     void flames(Graphics& g){
@@ -251,7 +334,7 @@ struct Skin : LookAndFeel_V4 {
                 g.fillRect(44+i*6,293-j*3,4,2);
             }
         }
-        metal(g,0,502,Colour(0xff24222f),Colour(0xff1b1924));
+        metal(g,0,502,Colour(0xff212128),Colour(0xff19191f));
         g.fillRect(220,0,592,502);
         g.setColour(ice.withAlpha(.11f));g.drawHorizontalLine(351,246,786);
     }
