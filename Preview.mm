@@ -41,7 +41,7 @@ int main(){
     classic.setPosition(0); classic.truncate();
     return PNGImageFormat().writeImageToStream(image,classic)?0:2;
     #else
-    NSURL* url=[NSURL fileURLWithPath:[[[NSFileManager defaultManager] currentDirectoryPath] stringByAppendingPathComponent:@"PlayNTake-Pulse-v3.gif"]];
+    NSURL* url=[NSURL fileURLWithPath:[[[NSFileManager defaultManager] currentDirectoryPath] stringByAppendingPathComponent:@"build/PlayNTake-Pulse-v3.gif"]];
     auto dest=CGImageDestinationCreateWithURL((__bridge CFURLRef)url,CFSTR("com.compuserve.gif"),96,nullptr);
     if(!dest)return 3;
     CGImageDestinationSetProperties(dest,(__bridge CFDictionaryRef)@{@"{GIF}":@{@"LoopCount":@0}});
@@ -79,12 +79,12 @@ int main(){
             CFRelease(src);
         }
     }
-    FileOutputStream sheet(File::getCurrentWorkingDirectory().getChildFile("Pulse-v3-frames.png"));
+    FileOutputStream sheet(File::getCurrentWorkingDirectory().getChildFile("build/Pulse-v3-frames.png"));
     sheet.setPosition(0);sheet.truncate();PNGImageFormat().writeImageToStream(strip,sheet);
     bool ok=CGImageDestinationFinalize(dest);
     CFRelease(dest);
     if(!ok)return 4;
-    FileOutputStream out(File::getCurrentWorkingDirectory().getChildFile("Pulse-v3.png"));
+    FileOutputStream out(File::getCurrentWorkingDirectory().getChildFile("build/Pulse-v3.png"));
     out.setPosition(0);out.truncate();
     return PNGImageFormat().writeImageToStream(image,out)?0:2;
     #endif

@@ -1,6 +1,31 @@
 #pragma once
 namespace edits {
 using Buffer=juce::AudioBuffer<float>;
+inline std::unique_ptr<AudioFormatReader> openAudio(const File& file){
+    if(file.hasFileExtension("mp3")){
+        CoreAudioFormat mp3(CoreAudioFormat::StreamKind::kMp3);
+        if(auto input=file.createInputStream())
+            if(auto* reader=mp3.createReaderFor(input.release(),true))return std::unique_ptr<AudioFormatReader>(reader);
+    }
+    AudioFormatManager formats;
+    formats.registerBasicFormats();
+    return std::unique_ptr<AudioFormatReader>(formats.createReaderFor(file));
+}
+
+// Detect rises in the visible envelope. Zooming increases time resolution.
+inline std::vector<int> attacks(const float* peaks,int width,int span,double rate){
+    std::vector<int> result;
+    if(span<=0 || rate<=0 || width<=0)return result;
+    const float floor=std::max(.003f,.075f*(*std::max_element(peaks,peaks+width)));
+    int gap=std::max(5,int(.07*rate*width/span));
+    float envelope=0;
+    for(int i=0;i<width;++i){
+        if(peaks[i]>floor && peaks[i]>envelope*1.9f && i>=2 && width-i>=2 &&
+           (result.empty() || i-result.back()>=gap))result.push_back(i);
+        envelope=std::max(peaks[i],envelope*.84f);
+    }
+    return result;
+}
 // Estimate periodicity from positive energy changes at ~200 samples/second.
 inline int tempo(const Buffer& input,AudioFormatReader* reader,double rate){
     int hop=std::max(1,int(rate/200+.5));
@@ -47,9 +72,7 @@ struct Clip {
     int first,last;
     std::unique_ptr<AudioFormatReader> reader;
     bool open(File f){
-        auto stream=f.createInputStream();
-        if(!stream)return false;
-        reader.reset(WavAudioFormat().createReaderFor(stream.release(),true));
+        reader=openAudio(f);
         if(!reader || reader->lengthInSamples>INT_MAX)return false;
         first=0;last=int(reader->lengthInSamples);return true;
     }
@@ -93,14 +116,15 @@ struct Clip {
     }
     File render(Recorder& rec,bool cut,bool reverse){
         if(first<0 || last<=first || (!reader && last>input.getNumSamples()))return {};
-        if(cut && !trim(rec.rate))return {};
+        double rate=reader?reader->sampleRate:rec.rate;
+        if(cut && !trim(rate))return {};
         auto file=Recorder::newFile();
-        auto writer=rec.createWav(file);
+        auto writer=rec.createWav(file,rate);
         if(!writer)return {};
         Buffer b(2,16384);
         for(int pos=0;pos<last-first;){
             int n=std::min(16384,last-first-pos);
-            if(!processed(b,pos,n,reverse,rec.rate))break;
+            if(!processed(b,pos,n,reverse,rate))break;
             if(!writer->writeFromAudioSampleBuffer(b,0,n))break;
             pos+=n;
             if(pos==last-first && writer->flush())return file;

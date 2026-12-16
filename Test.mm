@@ -5,6 +5,9 @@ int main(){
     Plugin p;
     p.prepareToPlay(48000,512);
     Panel panel(p);
+    const auto transport=panel.listen.getBounds();
+    if(!panel.listen.isVisible() || panel.listen.isEnabled() ||
+       transport.getY()!=panel.loop.getY() || transport.getRight()>=panel.loop.getX())return 68;
     if(p.seconds!=0 || p.rec.armed || p.rec.pipe || panel.length.getText()!="0 s") return 9;
     p.mac=true; panel.reset(false);
     if(p.rec.pipe || p.rec.armed) return 10;
@@ -35,7 +38,7 @@ int main(){
     if(panel.span!=25600 || panel.sampleAt(516)!=25600 || panel.sampleAt(246)!=12800)return 27;
     if(!panel.listen.isVisible())return 39;
     panel.selecting=true;panel.updateListenButton();
-    if(panel.listen.isVisible())return 40;
+    if(!panel.listen.isVisible() || panel.listen.isEnabled())return 40;
     panel.selecting=false;
     panel.selected=true;panel.lo=12800;panel.hi=36800;++panel.revision;
     panel.timerCallback();
@@ -52,15 +55,15 @@ int main(){
     if(!sliced->read(&expected,0,24000,0,true,true))return 32;
     if(expected.getSample(0,0)!=0 || expected.getSample(1,23999)!=0 ||
        std::abs(expected.getSample(0,72)-.125f)>.00001 || std::abs(expected.getSample(0,144)-.25f)>.00001)return 33;
-    if(panel.listen.isVisible())return 41;
+    if(!panel.listen.isVisible() || !panel.listen.isEnabled() || panel.listen.getBounds()!=transport)return 41;
     panel.toggleListen();
-    if(!panel.listen.isVisible() || panel.listen.getButtonText()!="Stop")return 42;
+    if(!panel.listen.isVisible() || panel.listen.getBounds()!=transport || panel.listen.getButtonText()!="Stop")return 42;
     for(int i=0;i<500 && !p.preview.finished;i++)Thread::sleep(2);
     if(!p.preview.finished || p.preview.failed)return 34;
     juce::AudioBuffer<float> heard(2,24001);heard.clear();p.processBlock(heard,midi);
     if(p.preview.active)return 35;
     panel.timerCallback();
-    if(panel.listen.isVisible())return 43;
+    if(!panel.listen.isVisible() || !panel.listen.isEnabled() || panel.listen.getBounds()!=transport)return 43;
     for(int c=0;c<2;++c)for(int j=0;j<24000;++j)
         if(std::abs(heard.getSample(c,j)-expected.getSample(c,j))>.00001)return 36;
     p.preview.play(expected,{},0,24000,48000,false,true);
@@ -166,4 +169,99 @@ int main(){
     stream.reset();path.deleteFile();
     if(notes!=4)return 25;
     puts("Trim, reverse, MIDI OK");
+    {
+        Plugin host;host.prepareToPlay(48000,512);
+        Panel ui(host);
+        auto file=Recorder::newFile();
+        edits::Buffer beat(2,88200);beat.clear();
+        for(int i=0;i<4;i++)for(int j=0;j<3200;j++)
+            beat.setSample(0,4410+i*22050+j,float(.55*std::cos(j*.06)));
+        auto writer=host.rec.createWav(file,44100);
+        if(!writer || !writer->writeFromAudioSampleBuffer(beat,0,88200))return 45;
+        writer.reset();
+        auto original=file.getSize();
+        ui.filesDropped({file.getFullPathName()},0,0);
+        if(ui.currentRate()!=44100 || ui.total()!=88200 || !ui.manual || host.rec.armed)return 46;
+        if(ui.waveTask.valid())ui.waveTask.wait();
+        ui.timerCallback();
+        ui.slices.setToggleState(true,dontSendNotification);ui.slices.onClick();
+        std::cout<<"Attacks: "<<ui.marks.size()<<std::endl;
+        if(ui.marks.size()!=4)return 47;
+        ui.pickSlice(60);
+        if(!ui.selected || std::abs(ui.hi-ui.lo-22050)>170)return 48;
+        ui.loop.setToggleState(true,dontSendNotification);ui.loop.onClick();
+        edits::Buffer listen(2,1024);
+        for(int i=0;i<95;i++){
+            for(int t=0;t<500 && host.preview.written-host.preview.readPos<2048;t++)Thread::sleep(1);
+            listen.clear();host.preview.mix(listen,48000);
+            if(!host.preview.active || host.preview.cursor<ui.lo || host.preview.cursor>=ui.hi)return 49;
+        }
+        ui.loop.setToggleState(false,dontSendNotification);ui.loop.onClick();
+        if(host.preview.active)return 50;
+        edits::Clip source{ui.view,0,0,{}};
+        if(!source.open(ui.currentFile()))return 51;
+        source.first=ui.lo;source.last=ui.hi;
+        auto output=source.render(host.rec,false,false);
+        auto exported=edits::openAudio(output);
+        if(!exported || exported->sampleRate!=44100 || exported->lengthInSamples!=ui.hi-ui.lo || file.getSize()!=original)return 52;
+        // A self-drop must not replace the source. The same file can still
+        // be imported independently after the native drag ends.
+        int a=ui.lo,b=ui.hi;
+        ui.outgoingWav=output;
+        StringArray dropped{output.getFullPathName()};
+        if(ui.isInterestedInFileDrag(dropped))return 56;
+        ui.filesDropped(dropped,100,100);
+        if(ui.currentFile()!=file || ui.lo!=a || ui.hi!=b || ui.total()!=88200)return 57;
+        ui.outgoingWav=File();
+        if(!ui.isInterestedInFileDrag(dropped))return 58;
+        std::array<float,540> originalPeaks;
+        std::copy_n(ui.peaks,540,originalPeaks.begin());
+        auto flip=[&](bool on){ui.reverse.setToggleState(on,dontSendNotification);ui.reverse.onClick();};
+        flip(true);
+        if(ui.lo!=88200-b || ui.hi!=88200-a || ui.sourceRange(ui.lo,ui.hi)!=Range<int>(a,b))return 59;
+        if(!std::equal(originalPeaks.rbegin(),originalPeaks.rend(),ui.peaks))return 60;
+        ui.toggleListen();
+        for(int i=0;i<500 && !host.preview.finished;i++)Thread::sleep(2);
+        if(!host.preview.finished || host.preview.failed)return 61;
+        int previous=ui.lo;
+        for(int k=0;k<20;k++){
+            listen.clear();host.preview.mix(listen,44100);
+            if(host.preview.cursor<=previous || host.preview.cursor>=ui.hi)return 62;
+            previous=host.preview.cursor;
+            if(k==0 && listen.getMagnitude(0,1024)>.001f)return 63;
+            if(k==19 && listen.getMagnitude(0,1024)<.4f)return 64;
+        }
+        host.preview.stop();
+        flip(false);
+        if(ui.lo!=a || ui.hi!=b || !std::equal(originalPeaks.begin(),originalPeaks.end(),ui.peaks))return 65;
+        ui.zoom(350,1,0);
+        int start=ui.left;
+        flip(true);
+        if(ui.left!=ui.total()-start-ui.span)return 66;
+        while(ui.waveTask.valid()){ui.waveTask.wait();ui.updatePeaks();}
+        auto region=ui.sourceRange(ui.left,ui.left+ui.span);
+        if(region.getStart()!=start)return 67;
+        flip(false);
+        ui.fullView();
+        puts("Mirrored waveform, zoom, selection, forward cursor, reversed audio and self-drop OK");
+        exported.reset();output.deleteFile();
+        auto aiff=Recorder::newFile().withFileExtension("aiff");
+        auto stream=aiff.createOutputStream();
+        std::unique_ptr<AudioFormatWriter> ai(AiffAudioFormat().createWriterFor(stream.release(),48000,2,16,{},0));
+        if(!ai || !ai->writeFromAudioSampleBuffer(beat,0,88200))return 53;
+        ai.reset();
+        for(auto path:{aiff,File::getCurrentWorkingDirectory().getChildFile("JUCE/examples/Assets/Notifications/sounds/isntit.mp3")}){
+            ui.filesDropped({path.getFullPathName()},0,0);
+            if(ui.currentFile()!=path || ui.total()<=0)return 54;
+            if(ui.waveTask.valid())ui.waveTask.wait();
+            ui.timerCallback();
+            if(ui.scan.valid())ui.scan.wait();
+            ui.timerCallback();
+            if(ui.scan.valid())ui.scan.wait();
+            ui.timerCallback();
+            if(ui.music.frames.empty() || !host.error.isEmpty())return 55;
+        }
+        file.deleteFile();aiff.deleteFile();
+        puts("WAV, AIFF, MP3, Smart Slice, loop wrap and single-pass export OK");
+    }
 }

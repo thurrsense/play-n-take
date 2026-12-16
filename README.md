@@ -44,6 +44,11 @@ In Live, open **Settings → Plug-Ins**, enable **Use VST3 Plug-In System Folder
 
 ## Editor
 
+Drag a mono or stereo **WAV, AIFF, or MP3** from Finder into the plug-in to edit it without recording. The original file stays untouched.
+
+- **Loop** repeats the current selection or the whole file during playback. WAV export always writes one pass.
+- **Smart Slice** marks sharp attacks in the visible waveform. Click between markers to select a slice, then drag it to Live. Zoom in for finer timing or hold `Shift` and drag to select manually.
+
 | Action | Control |
 | --- | --- |
 | Adjust a selection | Drag either edge |
@@ -53,9 +58,9 @@ In Live, open **Settings → Plug-Ins**, enable **Use VST3 Plug-In System Folder
 | Start or stop playback | Right-click the waveform or press `Space` with the editor focused |
 | Reset selection and zoom | Double-click the waveform |
 
-**Auto Trim** removes quiet edges. **Reverse** plays the audio backward. Preview and WAV export apply 3 ms fades at both ends to reduce clicks. The original recording stays intact.
+**Auto Trim** removes quiet edges. **Reverse** flips the entire waveform and keeps the same audio selected. Playback moves left to right. Click again to restore the original order. Preview and WAV export apply 3 ms fades at both ends to reduce clicks. The original recording stays intact.
 
-Recordings and exports live in `~/Music/PlayNTake/`. Starting a drag creates a file even if you cancel. Before moving a project, use **Collect All and Save** in Live.
+Recordings and exports live in `~/Music/PlayNTake/`. Dragging a selection inside the editor leaves the clip intact. WAV export starts when the pointer leaves the plug-in. Cancelling after that can leave a file on disk. Before moving a project, use **Collect All and Save** in Live.
 
 ## Analysis
 
@@ -70,7 +75,7 @@ Hover over the colored timeline to see up to four **Notes** and the **Chord** at
 | Mac audio is silent | In macOS, open **System Settings → Privacy & Security → Screen & System Audio Recording** and allow PlayNTake Capture |
 | An app is missing | Start playback in the app and select it again. Individual browser tabs are unavailable |
 | The sample plays at a different speed in Live | Turn off **Warp** on the clip. BPM detection leaves WAV playback speed unchanged |
-| Play disappears after selecting audio | This is expected. Right-click the waveform to listen if Live intercepts the space bar |
+| Live intercepts the space bar | Use the play/stop button beside **Loop** or right-click the waveform |
 
 <details>
 <summary><strong>System audio and privacy</strong></summary>

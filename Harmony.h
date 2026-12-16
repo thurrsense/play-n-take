@@ -131,9 +131,7 @@ struct Analyzer {
         Result out;
         std::unique_ptr<AudioFormatReader> reader;
         if(file!=File()){
-            auto stream=file.createInputStream();
-            if(!stream) return out;
-            reader.reset(WavAudioFormat().createReaderFor(stream.release(),true));
+            reader=edits::openAudio(file);
             if(!reader) return out;
             rate=reader->sampleRate;
             if(last>first)reader.reset(new AudioSubsectionReader(reader.release(),first,last-first,true));

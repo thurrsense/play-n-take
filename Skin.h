@@ -33,6 +33,18 @@ struct Skin : LookAndFeel_V4 {
     void drawButtonText(Graphics& g,TextButton& b,bool,bool)override{
         bool core=b.getName()=="core";
         auto c=b.getToggleState() || b.findColour(TextButton::buttonColourId).getPerceivedBrightness()>.65f?ink:ice;
+        if(b.getName()=="transport"){
+            const bool playing=b.getButtonText()=="Stop";
+            g.setColour((playing?pink:cyan).withAlpha(b.isEnabled()?1.f:.32f));
+            const float x=b.getWidth()*.5f,y=b.getHeight()*.5f;
+            if(playing)g.fillRoundedRectangle(x-5.5f,y-5.5f,11,11,1.8f);
+            else{
+                Path triangle;
+                triangle.addTriangle(x-4,y-6,x+6,y,x-4,y+6);
+                g.fillPath(triangle);
+            }
+            return;
+        }
         if(b.getName()=="macInput" || b.getName()=="trackInput"){
             g.setColour(c.withAlpha(b.isEnabled()?1.f:.55f));
             float x=b.getWidth()*.5f,y=b.getHeight()*.5f;

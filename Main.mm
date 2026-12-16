@@ -109,10 +109,10 @@ struct Recorder {
         if(dir.createDirectory().failed()) return {};;
         return dir.getChildFile(Time::getCurrentTime().formatted("Take %Y-%m-%d %H-%M-%S ")+Uuid().toString().substring(0,8)+".wav");
     }
-    std::unique_ptr<AudioFormatWriter> createWav(File path){
+    std::unique_ptr<AudioFormatWriter> createWav(File path,double hz=0){
         auto out=path.createOutputStream();
         if(!out) return {};
-        auto* wav=WavAudioFormat().createWriterFor(out.get(),rate,2,24,{},0);
+        auto* wav=WavAudioFormat().createWriterFor(out.get(),hz>0?hz:rate,2,24,{},0);
         if(wav) out.release();
         return std::unique_ptr<AudioFormatWriter>(wav);
     }
@@ -155,6 +155,9 @@ struct Recorder {
 struct Plugin : AudioProcessor {
     Audition preview;
     Recorder rec;
+    File imported;
+    double importRate=0;
+    int importFrames=0;
     std::atomic<bool> mac{false};
     std::atomic<int> seconds{0};
     std::atomic<double> hostRate{0};
@@ -201,10 +204,73 @@ struct Plugin : AudioProcessor {
 #endif
 #include "Harmony.h"
 #include "MidiExport.h"
-struct Panel : AudioProcessorEditor, Timer {
+struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
     Plugin& p;
     Recorder& r;
     Skin skin;
+    TextButton loop{"Loop"},slices{"Smart Slice"};
+    bool overFile=false;
+    File outgoingWav;
+    // Selection and viewport are in display order. Convert half-open ranges
+    // only where we read the original (always forward) file or buffer.
+    Range<int> sourceRange(int a,int b)const{
+        return reverse.getToggleState()?Range<int>(total()-b,total()-a):Range<int>(a,b);
+    }
+    void flipTimeline(){
+        if(!editable()){reverse.setToggleState(false,dontSendNotification);return;}
+        bool restart=p.preview.active.load();
+        p.preview.stop();
+        if(!manual)frozen=true;
+        const int n=total(),oldLo=lo;
+        lo=n-hi;hi=n-oldLo;
+        left=n-left-span;
+        // The viewport still covers the same source samples, even if a
+        // background waveform read is pending.
+        std::reverse(std::begin(peaks),std::end(peaks));
+        refreshMarks();
+        ++revision;
+        std::reverse(music.frames.begin(),music.frames.end());
+        if(restart)toggleListen();
+        updateListenButton();repaint();
+    }
+    std::vector<int> marks;
+    File currentFile()const{return p.imported==File()?r.file:p.imported;}
+    double currentRate()const{return p.imported==File()?r.rate:p.importRate;}
+    bool isInterestedInFileDrag(const StringArray& files)override{
+        return !r.writer && !pending && files.size()==1 && File(files[0])!=outgoingWav && File(files[0]).hasFileExtension("wav;aif;aiff;mp3");
+    }
+    void fileDragEnter(const StringArray& files,int,int)override{overFile=isInterestedInFileDrag(files);repaint();}
+    void fileDragExit(const StringArray&)override{overFile=false;repaint();}
+    void filesDropped(const StringArray& files,int,int)override{
+        overFile=false;repaint();
+        if(!isInterestedInFileDrag(files))return;
+        File path(files[0]);
+        auto reader=edits::openAudio(path);
+        if(!reader || reader->lengthInSamples<=0 || reader->lengthInSamples>INT_MAX ||
+           !reader->numChannels || reader->numChannels>2 || reader->sampleRate<=0){
+            p.error="Cannot open this file. Use mono or stereo WAV, AIFF or MP3.";return;
+        }
+        p.error.clear();
+        reverse.setToggleState(false,dontSendNotification);
+        p.imported=path;p.importRate=reader->sampleRate;p.importFrames=int(reader->lengthInSamples);
+        manual=true;frozen=false;
+        fullView();timerCallback();
+    }
+    void refreshMarks(){
+        marks.clear();
+        if(slices.getToggleState() && editable() && (!manual || !waveTask.valid()))
+            marks=edits::attacks(peaks,540,span,currentRate());
+    }
+    void pickSlice(int pixel){
+        auto next=std::upper_bound(marks.begin(),marks.end(),pixel);
+        int a=next==marks.begin()?0:*(next-1);
+        int b=next==marks.end()?540:*next;
+        p.preview.stop();
+        lo=sampleAt(wave.getX()+a);hi=sampleAt(wave.getX()+b);
+        selected=hi>lo;selecting=false;
+        ++revision;music={};updateListenButton();repaint();
+    }
+
     TextButton cut{"Auto Trim"},reverse{"Reverse"};
     Rectangle<int> midiDrop{675,272,111,42};
     void chooseSource(){
@@ -244,13 +310,16 @@ struct Panel : AudioProcessorEditor, Timer {
         if(selecting || pending || hi<=lo || (!manual && !r.armed)) return;
         if(requested==revision && (manual || frozen || ++tick<10)) return;
         requested=revision; tick=0;
+        auto range=sourceRange(lo,hi);
         juce::AudioBuffer<float> segment;
         if(!manual){
             segment.setSize(2,hi-lo);
-            for(int c=0;c<2;++c)segment.copyFrom(c,0,view,c,lo,hi-lo);
+            for(int c=0;c<2;++c)segment.copyFrom(c,0,view,c,range.getStart(),hi-lo);
         }
-        scan=std::async(std::launch::async,[audio=std::move(segment),first=lo,last=hi,sr=r.rate,file=manual?r.file:File()]{
-            return harmony::Analyzer().run(audio,sr,file,first,last);
+        scan=std::async(std::launch::async,[audio=std::move(segment),first=range.getStart(),last=range.getEnd(),flipped=reverse.getToggleState(),sr=currentRate(),file=manual?currentFile():File()]{
+            auto result=harmony::Analyzer().run(audio,sr,file,first,last);
+            if(flipped)std::reverse(result.frames.begin(),result.frames.end());
+            return result;
         });
     }
     void mouseMove(const MouseEvent& e)override{
@@ -335,9 +404,20 @@ struct Panel : AudioProcessorEditor, Timer {
     Panel(Plugin& owner):AudioProcessorEditor(owner),p(owner),r(p.rec){
         setSize(812,502);
         setWantsKeyboardFocus(true);
+        loop.setBounds(296,466,66,30);slices.setBounds(368,466,111,30);
+        loop.setTooltip("Repeat playback of this selection");
+        slices.setTooltip("Select between attacks / Shift-drag for manual selection");
+        loop.onClick=[this]{
+            if(p.preview.active){p.preview.stop();if(loop.getToggleState())toggleListen();}
+            else if(loop.getToggleState())toggleListen();
+        };
+        slices.onClick=[this]{
+            if(!manual && slices.getToggleState())frozen=true;
+            refreshMarks();repaint();
+        };
         addAndMakeVisible(listen);
-        listen.setBounds(586,239,88,29);
-        listen.setTooltip("Play selection / Space");
+        listen.setName("transport");
+        listen.setBounds(246,466,44,30);
         listen.onClick=[this]{toggleListen();};
         listen.setWantsKeyboardFocus(false);
         setLookAndFeel(&skin);
@@ -353,24 +433,26 @@ struct Panel : AudioProcessorEditor, Timer {
         for(auto* b:{&track,&mac,&record,&live,&power}) addAndMakeVisible(b);
         track.setBounds(246,47,90,35); mac.setBounds(339,47,90,35);
         length.setBounds(475,47,106,35); power.setBounds(654,47,132,35);
-        live.setBounds(682,237,104,30); record.setBounds(66,127,88,88);
+        live.setBounds(690,244,96,24); record.setBounds(66,127,88,88);
         addAndMakeVisible(length);
         cut.setBounds(246,272,104,42);reverse.setBounds(355,272,97,42);
-        for(auto* b:{&cut,&reverse}){
+        for(auto* b:{&cut,&reverse,&loop,&slices}){
             addAndMakeVisible(b);b->setClickingTogglesState(true);
             b->setColour(TextButton::buttonColourId,Colour(0xff393145));
             b->setColour(TextButton::buttonOnColourId,skin.cyan);
         }
         cut.setTooltip("Trim quiet edges on WAV export");
-        reverse.setTooltip("Reverse the exported WAV");
+        reverse.setTooltip("Flip the whole waveform and keep the same audio selected");
+        reverse.onClick=[this]{flipTimeline();};
         for(int n:{0,5,10,15,30}) length.addItem(String(n)+" s",n+1);
         length.setSelectedId(p.seconds+1,dontSendNotification);
         length.onChange=[this]{p.seconds=length.getSelectedId()-1; reset(p.seconds>0);};
         track.onClick=[this]{p.mac=false;reset(p.seconds>0);};
         mac.onClick=[this]{chooseSource();};
         power.onClick=[this]{if(p.seconds>0) reset(!r.armed && !r.pipe);};
-        live.onClick=[this]{p.preview.stop();selected=false;left=span=0;++revision;music={};frozen=manual=false; shown=-1; timerCallback();};
+        live.onClick=[this]{clearTools();p.preview.stop();selected=false;left=span=0;++revision;music={};frozen=manual=false; shown=-1; timerCallback();};
         record.onClick=[this]{
+            clearTools();
             p.preview.stop();selected=false;left=span=0;shown=-1;
             ++revision;music={};
             p.error.clear();
@@ -388,14 +470,21 @@ struct Panel : AudioProcessorEditor, Timer {
             else p.error="Check Music folder permissions";
             timerCallback();
         };
-        manual=!r.writer && r.frames>0;
+        manual=p.imported!=File() || (!r.writer && r.frames>0);
         if(manual)fullView();
         if(!p.opened && !p.mac && p.seconds>0) reset(true);
         p.opened=true;
         r.peak=0; lights.startTimerHz(30);
         startTimerHz(12); timerCallback();
     }
+    void clearTools(){
+        reverse.setToggleState(false,dontSendNotification);
+        p.imported=File();marks.clear();
+        slices.setToggleState(false,dontSendNotification);
+        loop.setToggleState(false,dontSendNotification);
+    }
     void reset(bool enable){
+        clearTools();
         p.preview.stop();selected=false;span=left=0;
         ++revision;music={};
         frozen=manual=selecting=false; shown=-1; lo=hi=0;
@@ -430,6 +519,7 @@ struct Panel : AudioProcessorEditor, Timer {
             } else hi=span=0;
         }
         updatePeaks();
+        loop.setEnabled(editable());slices.setEnabled(editable());reverse.setEnabled(editable());
         updateListenButton();
         if(p.preview.failed.exchange(false))p.error="Could not read preview audio";
         for(auto* b:{&track,&mac,&power}) b->setEnabled(!running && !pending);
@@ -478,13 +568,21 @@ struct Panel : AudioProcessorEditor, Timer {
                 g.setOpacity(.63f);g.drawVerticalLine(wave.getX()+i,167,167+h);
             }
         }
+        for(int mark:marks){
+            g.setColour(skin.pink.withAlpha(.76f));g.fillRect(wave.getX()+mark,101,1,132);
+            g.fillRect(wave.getX()+mark-2,101,5,4);
+        }
+        if(overFile || !n){
+            if(overFile){g.setColour(dark.withAlpha(.9f));g.fillRect(wave);}
+            skin.label(g,overFile?"Drop to open":"Drop WAV, AIFF or MP3 here",skin.ice,246,143,540,48,16);
+        }
         int playhead=p.preview.cursor;
         if(playhead>=left && playhead<left+span){
             g.setColour(Colours::white);g.fillRect(wave.getX()+column(playhead),101,2,132);
         }
         g.setFont(skin.face(14));g.setColour(mint);
-        String status=selected?"SLICE":manual?"TAKE":!r.armed?"OFF":frozen?"SELECTION":"LIVE";
-        if((manual||r.armed) && r.rate>0)status+="   "+String((hi-lo)/r.rate,3)+" s";
+        String status=selected?"SLICE":p.imported!=File()?"FILE":manual?"TAKE":!r.armed?"OFF":frozen?"SELECTION":"LIVE";
+        if((manual||r.armed) && currentRate()>0)status+="   "+String((hi-lo)/currentRate(),3)+" s";
         if(span && span<n)status+="    "+String(double(n)/span,1)+"x";
         if(r.writer) status+="      REC   "+String(r.frames.load()/r.rate,1)+" s";
         g.drawText(status,246,239,330,28,Justification::centredLeft);
@@ -501,7 +599,9 @@ struct Panel : AudioProcessorEditor, Timer {
         String msg=!r.armed?"Press Enable to start buffering":frozen?"Drag the highlighted audio to Live. Resume returns to the latest audio.":"Drag across the waveform to select audio";
         if(p.seconds==0) msg=r.writer?"Recording  /  Press Stop to export":"History off  /  Press Record to start";
         if(editable()) msg=selected?"Space or right-click to listen   /   Drag to Live   /   Double-click to reset":"Drag to select   /   Scroll to zoom   /   Space to listen";
-        if(r.pipe){
+        auto hint=slices.getToggleState()?(marks.empty()?"No attacks found / Try zooming in":"Click a slice or Shift-drag"):p.imported.getFileName();
+        skin.label(g,hint,skin.ice,486,466,300,30,13,Justification::centredRight);
+        if(r.pipe && !manual){
             if(r.pipe->state==-3)msg="Source unavailable. Start playback and select the app again.";
             else if(r.pipe->state<0) msg="Capture failed. Check PlayNTake Capture permission and retry Mac.";
             else if(!r.armed) msg="Starting PlayNTake Capture... Allow system audio access in macOS.";
@@ -515,7 +615,7 @@ struct Panel : AudioProcessorEditor, Timer {
     int left=0,span=0;
     bool selected=false;
     TextButton listen{"Play"};
-    int total()const{return manual?int(r.frames.load()):view.getNumSamples();}
+    int total()const{return p.imported!=File()?p.importFrames:manual?int(r.frames.load()):view.getNumSamples();}
     int sampleAt(int x)const{
         return left+int(int64_t(jlimit(0,540,x-wave.getX()))*span/540);
     }
@@ -531,12 +631,13 @@ struct Panel : AudioProcessorEditor, Timer {
             auto next=waveTask.get();
             if(manual && waveJob==waveRevision){
                 if(!next.ok)p.error="Could not read the recorded WAV";
-                std::copy(next.values.begin(),next.values.end(),peaks);
+                if(reverse.getToggleState())std::reverse(next.values.begin(),next.values.end());
+                std::copy(next.values.begin(),next.values.end(),peaks);refreshMarks();
             }
         }
         if(!manual || waveJob==waveRevision || span<=0)return;
         waveJob=waveRevision;
-        waveTask=std::async(std::launch::async,[path=r.file,begin=left,count=span]{
+        waveTask=std::async(std::launch::async,[path=currentFile(),begin=sourceRange(left,left+span).getStart(),count=span]{
             Peaks result;
             edits::Buffer blank,block(2,8192);
             edits::Clip clip{blank,0,0,{}};
@@ -557,12 +658,14 @@ struct Panel : AudioProcessorEditor, Timer {
     }
     void redrawWave(){
         ++waveRevision;
-        if(manual){updatePeaks();return;}
+        if(manual){marks.clear();std::fill_n(peaks,540,0.f);updatePeaks();return;}
         if(!span)return;
+        int begin=sourceRange(left,left+span).getStart();
         for(int i=0;i<540;++i){
-            int a=left+int(int64_t(i)*span/540),b=left+int(int64_t(i+1)*span/540);
-            peaks[i]=view.getMagnitude(a,std::max(1,b-a));
+            int a=begin+int(int64_t(i)*span/540),b=begin+int(int64_t(i+1)*span/540);
+            peaks[reverse.getToggleState()?539-i:i]=view.getMagnitude(a,std::max(1,b-a));
         }
+        refreshMarks();
     }
     void fullView(){
         p.preview.stop();
@@ -573,15 +676,19 @@ struct Panel : AudioProcessorEditor, Timer {
     }
     bool editable()const{return !pending && !r.writer && (manual || p.seconds>0) && total()>0;}
     void updateListenButton(){
-        listen.setButtonText(p.preview.active?"Stop":"Play");
-        listen.setVisible(editable() && !selecting && (!selected || p.preview.active));
+        const bool playing=p.preview.active.load();
+        listen.setButtonText(playing?"Stop":"Play");
+        listen.setTooltip(playing?"Stop preview / Space":"Play selection / Space");
+        listen.setEnabled(playing || (editable() && !selecting && hi>lo));
     }
     void toggleListen(){
         if(p.preview.active){p.preview.stop();updateListenButton();return;}
         if(!editable() || selecting || hi<=lo)return;
         if(!manual)frozen=true;
         p.error.clear();
-        p.preview.play(view,manual?r.file:File(),lo,hi,r.rate,cut.getToggleState(),reverse.getToggleState());
+        auto range=sourceRange(lo,hi);
+        p.preview.play(view,manual?currentFile():File(),range.getStart(),range.getEnd(),currentRate(),
+                       cut.getToggleState(),reverse.getToggleState(),loop.getToggleState(),lo);
         updateListenButton();
     }
     bool keyPressed(const KeyPress& key)override{
@@ -618,6 +725,7 @@ struct Panel : AudioProcessorEditor, Timer {
         if(selected && !e.mods.isShiftDown() && std::abs(x-column(lo))<=5)anchor=hi;
         else if(selected && !e.mods.isShiftDown() && std::abs(x-column(hi))<=5)anchor=lo;
         else if(selected && anchor>=lo && anchor<hi && !e.mods.isShiftDown())return;
+        else if(!e.mods.isShiftDown() && !marks.empty()){pickSlice(x);return;}
         p.preview.stop();
         ++revision;music={};selecting=true;updateListenButton();
         repaint();
@@ -644,15 +752,27 @@ struct Panel : AudioProcessorEditor, Timer {
         if(!drop.contains(start) && !(selected && wave.contains(start))) return;
         if(hi<=lo || (!manual && p.seconds==0))return;
         p.error.clear();
+        // Only hand off to macOS once the pointer leaves the editor.
+        if(getLocalBounds().contains(e.getPosition()))return;
         dragging=true;
+        auto range=sourceRange(lo,hi);
         File file;
-        edits::Clip clip{view,lo,hi,{}};
-        if(!manual || clip.open(r.file)){
-            clip.first=lo;clip.last=hi;
+        edits::Clip clip{view,0,0,{}};
+        if(!manual || (clip.open(currentFile()) && range.getEnd()<=clip.last)){
+            clip.first=range.getStart();clip.last=range.getEnd();
             file=clip.render(r,cut.getToggleState(),reverse.getToggleState());
         }
-        if(!file.existsAsFile() || !DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()},false,this))
+        outgoingWav=file;
+        auto finish=[safe=Component::SafePointer<Panel>(this),file]{
+            // JUCE delivers filesDropped asynchronously after a native drop.
+            MessageManager::callAsync([safe,file]{
+                if(safe && safe->outgoingWav==file)safe->outgoingWav=File();
+            });
+        };
+        if(!file.existsAsFile() || !DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()},false,this,finish)){
+            finish();
             p.error="Could not drag WAV. Check the Music folder.";
+        }
     }
 };
 AudioProcessorEditor* Plugin::createEditor(){return new Panel(*this);}
