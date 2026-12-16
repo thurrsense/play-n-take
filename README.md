@@ -55,7 +55,7 @@ Drag a mono or stereo **WAV, AIFF, or MP3** from Finder into the plug-in to edit
 | Start a new selection inside the current one | Hold `Shift` and drag |
 | Zoom around the pointer | Pinch on the trackpad or scroll up or down over the waveform |
 | Pan across the waveform | Hold `Shift` and scroll, or scroll horizontally |
-| Start or stop playback | Right-click the waveform or press `Space` with the editor focused |
+| Start or stop playback | Click **▶** next to **Loop**, right-click the waveform, or press `Space` with the editor focused |
 | Reset selection and zoom | Double-click the waveform |
 
 **Auto Trim** removes quiet edges. **Reverse** flips the entire waveform and keeps the same audio selected. Playback moves left to right. Click again to restore the original order. Preview and WAV export apply 3 ms fades at both ends to reduce clicks. The original recording stays intact.
