@@ -2,7 +2,7 @@
 
 [English](README.md) · **Русский**
 
-Запишите звук дорожки, браузера или другого приложения, выделите фрагмент на волне и перетащите его в Ableton Live как **WAV** или **MIDI**.
+Запишите звук с дорожки или из приложения на Mac и перетащите фрагмент в Ableton Live как **WAV** или **MIDI**.
 
 **VST3** · macOS 14.2+ · Apple Silicon · Стерео WAV 24 бит
 
@@ -10,7 +10,25 @@
 
 ![Редактор PlayNTake с выделенным фрагментом, распознанными нотами и аккордом](Editor.png)
 
+Делал для себя, чтобы не скачивать целый трек ради пары секунд. Но мне показалось, что кому-то ещё пригодится.
+
+Есть вопросы или идеи — пишите в [PR](https://github.com/thurrsense/play-n-take/pulls). Хотите сделать по-своему — форкайте. На мой взгляд, база уже есть.
+
 ## Установка
+
+1. Откройте [Releases](https://github.com/thurrsense/play-n-take/releases) и в разделе **Assets** скачайте архив с именем, которое заканчивается на **`-macOS-arm64.zip`**.
+2. Закройте Live и распакуйте архив. В Finder нажмите `⇧⌘G`, чтобы перейти к каждой из папок ниже. Если папки нет, создайте её.
+3. Скопируйте оба компонента по указанным путям.
+
+| Компонент | Папка |
+| --- | --- |
+| `PlayNTake Capture.app` | `~/Applications/` |
+| `PlayNTake.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
+
+> Бета-версия не прошла нотарификацию Apple, поэтому macOS может заблокировать запуск.
+
+<details>
+<summary>Сборка из исходников</summary>
 
 Для сборки нужны Xcode Command Line Tools. Выполните команды из корня проекта. Если папка `JUCE/` уже содержит версию 8.0.6, пропустите первую команду.
 
@@ -27,6 +45,8 @@ mkdir -p "$HOME/Applications" "$HOME/Library/Audio/Plug-Ins/VST3"
 ditto "build/PlayNTake Capture.app" "$HOME/Applications/PlayNTake Capture.app"
 ditto build/PlayNTake.vst3 "$HOME/Library/Audio/Plug-Ins/VST3/PlayNTake.vst3"
 ```
+
+</details>
 
 В Live откройте **Settings → Plug-Ins**, включите **Use VST3 Plug-In System Folders** и нажмите **Rescan**.
 
