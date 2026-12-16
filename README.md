@@ -50,11 +50,17 @@ ditto build/PlayNTake.vst3 "$HOME/Library/Audio/Plug-Ins/VST3/PlayNTake.vst3"
 
 In Live, open **Settings → Plug-Ins**, enable **Use VST3 Plug-In System Folders**, and click **Rescan**.
 
+## Without Ableton
+
+Run `make standalone` and open `build/PlayNTake.app`. Standalone captures audio directly. When macOS asks, allow **PlayNTake** to record system audio. The VST3 uses a separate permission for **PlayNTake Capture**. **Pin** keeps the window on top. Click the waveform in the menu bar or press `⌥S` to show or hide the window. Right-click the icon to quit.
+
+Recording starts off. If you enable **Capture** or start recording, hiding the window keeps it running. Switch off **Capture**, click **Stop** or quit the app to stop it.
+
 ## First sample
 
 1. Add PlayNTake to an audio track and choose an **Input**.
    - **Waveform icon** — capture the track at this point in the effects chain.
-   - **Monitor icon** — capture one app or all Mac audio except Live. Start playback in the app first so it appears in the list.
+   - **Monitor icon** — capture one app, a stereo output or all Mac audio except Live. Start playback in the app first so it appears in the list.
 2. Click **Record**, then **Stop**. The first time you capture Mac audio, allow **PlayNTake Capture** to record system audio.
 3. Drag across the waveform to select a passage. Drag the selection from its center onto an audio track, or use **Drag WAV**. Use **Drag MIDI** to drop the detected notes onto a MIDI track.
 
@@ -71,6 +77,10 @@ Drag a mono or stereo **WAV, AIFF, or MP3** from Finder into the plug-in to edit
 
 | Action | Control |
 | --- | --- |
+| Clear selection and keep zoom | `Esc` |
+| Select the entire sample | `⌘A` |
+| Fit selection to the waveform | `F` |
+| Undo a selection, fit, Reverse or Auto Trim | `⌘Z` |
 | Adjust a selection | Drag either edge |
 | Start a new selection inside the current one | Hold `Shift` and drag |
 | Zoom around the pointer | Pinch on the trackpad or scroll up or down over the waveform |
@@ -80,7 +90,9 @@ Drag a mono or stereo **WAV, AIFF, or MP3** from Finder into the plug-in to edit
 
 **Auto Trim** removes quiet edges. **Reverse** flips the entire waveform and keeps the same audio selected. Playback moves left to right. Click again to restore the original order. Preview and WAV export apply 3 ms fades at both ends to reduce clicks. The original recording stays intact.
 
-Recordings and exports live in `~/Music/PlayNTake/`. Dragging a selection inside the editor leaves the clip intact. WAV export starts when the pointer leaves the plug-in. Cancelling after that can leave a file on disk. Before moving a project, use **Collect All and Save** in Live.
+**Favorite** saves the selection or full clip as a WAV in the `Favorites` subfolder. **Finder** reveals the source file or, for buffered audio, the last saved WAV or save folder. Use **…** to change the shared save folder (default `~/Music/PlayNTake/`), open Favorites or access editor commands if Live intercepts shortcuts.
+
+Dragging a selection inside the editor leaves the clip intact. WAV export starts when the pointer leaves the plug-in. Cancelling after that can leave a file on disk. Before moving a project, use **Collect All and Save** in Live.
 
 ## Analysis
 
@@ -92,7 +104,7 @@ Hover over the colored timeline to see up to four **Notes** and the **Chord** at
 
 | Problem | What to try |
 | --- | --- |
-| Mac audio is silent | In macOS, open **System Settings → Privacy & Security → Screen & System Audio Recording** and allow PlayNTake Capture |
+| Mac audio is silent | In macOS, open **System Settings → Privacy & Security → Screen & System Audio Recording** and allow **PlayNTake** for standalone or **PlayNTake Capture** for VST3 |
 | An app is missing | Start playback in the app and select it again. Individual browser tabs are unavailable |
 | The sample plays at a different speed in Live | Turn off **Warp** on the clip. BPM detection leaves WAV playback speed unchanged |
 | Live intercepts the space bar | Use the play/stop button beside **Loop** or right-click the waveform |
@@ -112,7 +124,8 @@ System-wide capture can include calls and notifications. If a selected app becom
 | Command | Result |
 | --- | --- |
 | `make test` | Tests recording, buffering, editing, export, and analysis |
-| `make apptest && ./build/apptest` | Tests the installed PlayNTake Capture helper with two quiet tones |
+| `make apptest && ./build/apptest` | Tests app capture with two quiet tones. Add `--output` to test the default stereo output |
+| `build/PlayNTake.app/Contents/MacOS/PlayNTake --record-test` | Quit PlayNTake first. Checks for a 440 Hz test tone in the WAV produced by Record and Stop. |
 | `make editor && ./build/editor` | Renders the editor screenshot to `Editor.png` |
 
 </details>

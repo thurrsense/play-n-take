@@ -1,6 +1,6 @@
 #include "Main.mm"
 #import <AppKit/AppKit.h>
-int main(){
+int main(int argc,char** argv){
     ScopedJuceInitialiser_GUI gui;
     @autoreleasepool {
         Recorder r;r.rate=48000;
@@ -27,10 +27,25 @@ int main(){
             AudioObjectGetPropertyData(obj,&addr,0,nullptr,&n,&pid);
             if(pid==player.processIdentifier)r.target=String::fromUTF8(src.id.c_str());
         }
+        if(argc==2 && String(argv[1])=="--output"){
+            r.target.clear();
+            AudioDeviceID device=0;
+            UInt32 size=sizeof(device);
+            AudioObjectPropertyAddress addr{kAudioHardwarePropertyDefaultOutputDevice,kAudioObjectPropertyScopeGlobal,0};
+            if(!AudioObjectGetPropertyData(kAudioObjectSystemObject,&addr,0,nullptr,&size,&device)){
+                CFStringRef uid=nullptr;
+                size=sizeof(uid);addr.mSelector=kAudioDevicePropertyDeviceUID;
+                if(!AudioObjectGetPropertyData(device,&addr,0,nullptr,&size,&uid) && uid){
+                    NSString* name=CFBridgingRelease(uid);
+                    auto target="output:0:"+std::string(name.UTF8String);
+                    for(auto& output:stereoOutputs())if(output.id==target)r.target=String::fromUTF8(target.c_str());
+                }
+            }
+        }
         int result=1;
         if(!r.target.isEmpty() && r.arm(true,48000,5)){
             for(int i=0;i<80 && !r.pipe->state;++i)wait(.1);
-            printf("target %s state %d\n",r.target.toRawUTF8(),r.pipe->state.load());
+            printf("capture state %d\n",r.pipe->state.load());
             if(r.connect(5)){
                 wait(1.7);
                 juce::AudioBuffer<float> data;

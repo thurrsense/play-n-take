@@ -50,7 +50,7 @@ struct Skin : LookAndFeel_V4 {
     static void metal(Graphics& g,float y,float h,Colour top,Colour bottom){
         g.setGradientFill(ColourGradient(top,0,y,bottom,0,y+h,false));
     }
-    void drawButtonBackground(Graphics& g,Button& b,const Colour& colour,bool over,bool down)override{
+    void drawButtonBackground(Graphics& g,juce::Button& b,const Colour& colour,bool over,bool down)override{
         if(b.getName()!="core"){
             if(b.getButtonText()!="Resume")
                 keycap(g,b.getLocalBounds().toFloat(),cyan,b.getToggleState() || colour==cyan,over || down);

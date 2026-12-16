@@ -8,4 +8,5 @@
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.2</string>
+<key>NSAudioCaptureUsageDescription</key><string>PlayNTake captures audio from your Mac, a selected app or an output device when you enable Capture or Record.</string>
 </dict></plist>

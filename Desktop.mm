@@ -75,6 +75,7 @@ struct DesktopApp final : JUCEApplication,AudioIODeviceCallback {
            RegisterEventHotKey(kVK_ANSI_S,optionKey,{JucePlugin_PluginCode,1},GetApplicationEventTarget(),0,&hotKey)!=noErr)
             host->error="Option-S unavailable. Click the menu bar icon instead.";
         window->show();
+        if(args=="--record-test")testRecording();
         if(args=="--smoke-test"){
             if(!hotKey || !err.isEmpty() || host->rec.armed || !window->isVisible())setApplicationReturnValue(1);
             toggleWindow();
@@ -82,6 +83,55 @@ struct DesktopApp final : JUCEApplication,AudioIODeviceCallback {
             toggleWindow();
             Timer::callAfterDelay(350,[]{JUCEApplication::quit();});
         }
+    }
+    // Exercise Record/Stop in this application, using only our test player as input.
+    NSTask* player=nil;
+    File tone;
+    void finishTest(int result){
+        if(player.running)[player terminate];
+        if(tone!=File())tone.deleteFile();
+        setApplicationReturnValue(result);
+        JUCEApplication::quit();
+    }
+    void testRecording(){
+        tone=File::createTempFile(".wav");
+        auto out=host->rec.createWav(tone,48000);
+        edits::Buffer data(2,48000*8);
+        for(int i=0;i<data.getNumSamples();++i)
+            for(int c=0;c<2;++c)data.setSample(c,i,.016f*std::sin(MathConstants<double>::twoPi*440*i/48000));
+        if(!out || !out->writeFromAudioSampleBuffer(data,0,data.getNumSamples()))return finishTest(10);
+        out.reset();
+        player=[NSTask new];
+        player.executableURL=[NSURL fileURLWithPath:@"/usr/bin/afplay"];
+        player.arguments=@[[NSString stringWithUTF8String:tone.getFullPathName().toRawUTF8()]];
+        if(![player launchAndReturnError:nil])return finishTest(11);
+        Timer::callAfterDelay(700,[this]{
+            for(auto& src:audioSources(getpid()))for(auto object:src.objects){
+                pid_t pid=0;UInt32 size=sizeof(pid);
+                AudioObjectPropertyAddress addr{kAudioProcessPropertyPID,kAudioObjectPropertyScopeGlobal,0};
+                if(!AudioObjectGetPropertyData(object,&addr,0,nullptr,&size,&pid) && pid==player.processIdentifier)
+                    host->rec.target=String::fromUTF8(src.id.c_str());
+            }
+            if(host->rec.target.isEmpty())return finishTest(12);
+            auto* panel=static_cast<Panel*>(window->getContentComponent());
+            panel->record.onClick();
+            Timer::callAfterDelay(2600,[this,panel]{
+                if(!host->rec.writer)return finishTest(13);
+                panel->record.onClick();
+                auto take=host->rec.file;
+                auto reader=edits::openAudio(take);
+                if(!reader)return finishTest(14);
+                auto n=int(std::min<int64_t>(reader->lengthInSamples,reader->sampleRate*4));
+                edits::Buffer audio(2,n);
+                if(n<4096 || !reader->read(&audio,0,n,0,true,true))return finishTest(15);
+                std::complex<double> sum{};
+                for(int i=0;i<n;++i)sum+=double(audio.getSample(0,i))*std::polar(1.,i*2*MathConstants<double>::pi*440/reader->sampleRate);
+                double level=2*std::abs(sum)/n;
+                printf("Standalone WAV: %d frames, %.0f Hz, 440 Hz amplitude %.6f\n",n,reader->sampleRate,level);
+                reader.reset();take.deleteFile();
+                finishTest(level>.0001 && host->rec.recordedSignal?0:16);
+            });
+        });
     }
     void shutdown()override{
         if(hotKey)UnregisterEventHotKey(hotKey);

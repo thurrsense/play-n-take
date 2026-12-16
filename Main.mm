@@ -2,6 +2,9 @@
 #import <AppKit/AppKit.h>
 #include "Bridge.h"
 #include "Sources.h"
+#ifdef PNT_APP
+#include "CaptureEngine.h"
+#endif
 #include <thread>
 #import <CoreAudio/CATapDescription.h>
 #import <CoreAudio/CoreAudio.h>
@@ -14,6 +17,7 @@ using namespace juce;
 struct Recorder {
     History history;
     bool armed=false;
+    std::atomic<bool> recordedSignal{false};
     TimeSliceThread disk{"PlayNTake WAV"};
     std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer;
     SpinLock gate;
@@ -36,6 +40,7 @@ struct Recorder {
         }
         float p=0;
         for(int i=0;i<n;++i) p=std::max({p,std::abs(l[i]),std::abs(r[i])});
+        if(writer && p>0.f && !recordedSignal)recordedSignal=true;
         holdPeak(p);
     }
     void holdPeak(float value){
@@ -53,7 +58,22 @@ struct Recorder {
     std::thread pump;
     std::atomic<bool> done{false};
     String target,sourceName;
+    #ifdef PNT_APP
+    std::unique_ptr<Bridge> localBuffer;
+    std::unique_ptr<Capture> localTap;
+    #endif
     bool launch(){
+        #ifdef PNT_APP
+        // Standalone owns its tap and macOS permission. No helper or shared mapping.
+        localBuffer=std::make_unique<Bridge>();
+        pipe=localBuffer.get();
+        localTap=std::make_unique<Capture>();
+        localTap->pipe=pipe;
+        if(!localTap->openTap(getpid(),target.toStdString()) || !localTap->start()){
+            if(!pipe->state)pipe->state=-1;
+        }else pipe->state=1;
+        return true;
+        #else
         key="/pnt-"+Uuid().toString().substring(0,20);
         int fd=shm_open(key.toRawUTF8(),O_CREAT|O_EXCL|O_RDWR,0600);
         if(fd<0){key.clear();return false;}
@@ -68,12 +88,13 @@ struct Recorder {
         if(target.isNotEmpty()) [args addObject:[NSString stringWithUTF8String:target.toRawUTF8()]];
         config.arguments=args;
         NSURL* url=[NSURL fileURLWithPath:[@"~/Applications/PlayNTake Capture.app" stringByExpandingTildeInPath]];
-        #ifdef PNT_APP
-        url=[NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/PlayNTake Capture.app"];
+        #ifdef TEST_TAKE
+        url=[NSURL fileURLWithPath:[NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"build/PlayNTake Capture.app"]];
         #endif
         if(![[NSFileManager defaultManager] fileExistsAtPath:url.path]) return false;
         [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:config completionHandler:nil];
         return true;
+        #endif
     }
     bool connect(int seconds){
         if(!pipe || pipe->state!=1 || armed || pipe->rate<=0) return false;
@@ -142,15 +163,21 @@ struct Recorder {
         if(!wav) return false;
         auto next=std::make_unique<AudioFormatWriter::ThreadedWriter>(wav.release(),disk,262144);
         SpinLock::ScopedLockType lock(gate);
-        frames=0; dropped=false; file=path;
+        frames=0; recordedSignal=false; dropped=false; file=path;
         writer=std::move(next);
         return true;
     }
     void disarm(){
         done=true;
         if(pump.joinable()) pump.join();
+        #ifdef PNT_APP
+        localTap.reset();
+        localBuffer.reset();
+        pipe=nullptr;
+        #else
         if(pipe){pipe->quit=true;munmap(pipe,sizeof(Bridge));pipe=nullptr;}
         if(key.isNotEmpty()){shm_unlink(key.toRawUTF8());key.clear();}
+        #endif
         { SpinLock::ScopedLockType lock(gate); armed=false; }
         stop();
     }
@@ -218,6 +245,13 @@ struct Plugin : AudioProcessor {
 #include "Harmony.h"
 #include "MidiExport.h"
 struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
+    #ifdef PNT_APP
+    static constexpr auto silenceHint="No signal. Play audio in another app and allow PlayNTake in macOS Settings.";
+    static constexpr auto permissionHint="Check system audio permission for PlayNTake and retry.";
+    #else
+    static constexpr auto silenceHint="No signal. Play audio outside Live and allow PlayNTake Capture in Settings.";
+    static constexpr auto permissionHint="Check PlayNTake Capture permission and retry";
+    #endif
     Plugin& p;
     Recorder& r;
     Skin skin;
@@ -479,7 +513,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         setLookAndFeel(&skin);
         record.setName("core");
         mac.setName("macInput");track.setName("trackInput");power.setName("power");
-        mac.setTooltip("Select system audio or a single application");
+        mac.setTooltip("Choose Mac audio, an app or a stereo output");
         track.setTooltip("Track  /  Audio at this insert");
         power.setColour(TextButton::buttonColourId,Colour(0xff694075));
         live.setColour(TextButton::buttonColourId,Colour(0xff694075));
@@ -530,6 +564,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
                 manual=r.frames>0;
                 if(manual)fullView();
                 if(!manual) p.error="No audio received";
+                else if(r.systemMode && !r.recordedSignal)p.error=silenceHint;
             } else if(p.seconds==0){
                 pending=true;
                 reset(true);
@@ -580,7 +615,7 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         if(r.pipe && !r.armed) r.connect(std::max(5,p.seconds.load()));
         if(!r.writer && r.pipe && r.pipe->state<0){
             pending=false;
-            p.error=r.pipe->state==-3?"Source unavailable. Check the app or device and select it again.":"Check PlayNTake Capture permission and retry";
+            p.error=r.pipe->state==-3?"Source unavailable. Check the app or device and select it again.":permissionHint;
             r.disarm();
         }
         if(pending && r.armed){
@@ -681,10 +716,10 @@ struct Panel : AudioProcessorEditor, Timer, FileDragAndDropTarget {
         g.setColour(Colour(0xffaaaab8));g.setFont(skin.mono(12));g.drawText(hint,486,457,96,30,Justification::centredRight);
         if(r.pipe && !manual){
             if(r.pipe->state==-3)msg="Source unavailable. Check the app or device and select it again.";
-            else if(r.pipe->state<0) msg="Capture failed. Check PlayNTake Capture permission and retry Mac.";
-            else if(!r.armed) msg="Starting PlayNTake Capture... Allow system audio access in macOS.";
+            else if(r.pipe->state<0) msg=permissionHint;
+            else if(!r.armed) msg="Starting capture... Allow system audio access in macOS.";
             else if(!n || *std::max_element(peaks,peaks+540)==0)
-                msg="No signal. Play audio outside Live and allow PlayNTake Capture in Settings.";
+                msg=silenceHint;
         }
         if(r.dropped) msg="Warning  /  missing audio blocks";
         if(p.error.isNotEmpty()) msg=p.error;

@@ -25,7 +25,7 @@ $(B)/MacOS/PlayNTake: $(OBJ) Info.plist
 test: $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ))
 	clang++ $(FLAGS) -fobjc-arc -DTEST_TAKE Test.mm $^ $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -o build/test
 	./build/test
-helper: Capture.mm Sources.h Bridge.h Capture.plist
+helper: Capture.mm CaptureEngine.h Sources.h Bridge.h Capture.plist
 	mkdir -p "build/PlayNTake Capture.app/Contents/MacOS"
 	cp Capture.plist "build/PlayNTake Capture.app/Contents/Info.plist"
 	clang++ -O2 -std=c++17 -mmacosx-version-min=14.2 -fobjc-arc Capture.mm -framework CoreAudio -framework Cocoa -o "build/PlayNTake Capture.app/Contents/MacOS/PlayNTake Capture"
@@ -36,18 +36,16 @@ preview: $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ))
 	clang++ $(FLAGS) -fobjc-arc -DTEST_TAKE -DDESIGN_PREVIEW Preview.mm $^ $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -framework ImageIO -o build/preview
 timing: $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ))
 	clang++ $(FLAGS) -fobjc-arc -DTEST_TAKE Timing.mm $^ $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -o build/timing
-apptest: $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ))
-	clang++ $(FLAGS) -fobjc-arc -DTEST_TAKE AppTest.mm $^ $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -o build/apptest
+apptest: helper $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ))
+	clang++ $(FLAGS) -fobjc-arc -DTEST_TAKE AppTest.mm $(filter %.o,$^) $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -o build/apptest
 classic: $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ))
 	clang++ $(FLAGS) -fobjc-arc -DTEST_TAKE -DCLASSIC_SKIN Preview.mm $^ $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -framework ImageIO -o build/classic
 editor: $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ))
 	clang++ $(FLAGS) -fobjc-arc -DTEST_TAKE -DEDITOR_SHOT Preview.mm $^ $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -framework ImageIO -o build/editor
 
 # Standalone menu bar app. Uses output only for preview.
-standalone: helper $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ)) build/audio_devices.o
+standalone: $(filter-out build/main.o build/audio_plugin_client.o,$(OBJ)) build/audio_devices.o
 	mkdir -p build/PlayNTake.app/Contents/MacOS
 	cp Desktop.plist build/PlayNTake.app/Contents/Info.plist
-	mkdir -p build/PlayNTake.app/Contents/Helpers
-	ditto "build/PlayNTake Capture.app" "build/PlayNTake.app/Contents/Helpers/PlayNTake Capture.app"
 	clang++ $(FLAGS) -fobjc-arc -DPNT_APP Desktop.mm $(filter %.o,$^) $(addprefix -framework ,Cocoa CoreAudio CoreMIDI AudioToolbox AudioUnit Accelerate QuartzCore IOKit WebKit Security CoreMedia CoreVideo Metal MetalKit OpenGL DiscRecording Carbon CoreImage UniformTypeIdentifiers) -o build/PlayNTake.app/Contents/MacOS/PlayNTake
 	codesign --force --sign - build/PlayNTake.app
